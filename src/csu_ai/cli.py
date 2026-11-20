@@ -166,7 +166,9 @@ def cmd_status() -> int:
             print(f"Gateway:   {result.message}")
             if mode == cs.MODE_CSU:
                 haiku = gateway.fetch_haiku_model(cfg.gateway_url, info.token, timeout=5)
-                new_pin = cs.refresh_haiku_pin(path, haiku or cfg.haiku_model)
+                # On a failed or empty lookup keep the current pin: a transient
+                # outage must not reset a good gateway Haiku to the config name.
+                new_pin = cs.refresh_haiku_pin(path, haiku) if haiku else None
                 if new_pin:
                     print(f"Haiku:     pinned to {new_pin}. Restart Claude Code to use it.")
 

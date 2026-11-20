@@ -235,19 +235,20 @@ def test_status_leaves_an_unchanged_pin_alone(sign_in, monkeypatch, settings_pat
     assert settings_path.read_text(encoding="utf-8") == before
 
 
-def test_status_falls_back_to_the_configured_haiku_when_the_call_fails(
-    sign_in, monkeypatch, settings_path
+@pytest.mark.parametrize(
+    "models_response",
+    [urllib.error.URLError("down"), (200, {"data": []})],
+    ids=["unreachable", "no-haiku"],
+)
+def test_status_keeps_the_pin_when_the_lookup_fails(
+    sign_in, monkeypatch, settings_path, models_response
 ):
-    route_http(monkeypatch, {"/v1/models": (200, models_body("claude-haiku-5-5"))})
+    route_http(monkeypatch, {"/v1/models": (200, models_body("claude-haiku-5-6"))})
     cli.main(["on"])
-    route_http(
-        monkeypatch,
-        {"/v1/models": urllib.error.URLError("down"), "/me/budget": (200, OK_BODY)},
-    )
+    before = settings_path.read_text(encoding="utf-8")
+    route_http(monkeypatch, {"/v1/models": models_response, "/me/budget": (200, OK_BODY)})
     cli.main(["status"])
-    assert (
-        json.loads(settings_path.read_text())["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == CONFIGURED
-    )
+    assert settings_path.read_text(encoding="utf-8") == before
 
 
 def test_status_does_not_touch_the_pin_when_csu_is_off(sign_in, monkeypatch, settings_path):
