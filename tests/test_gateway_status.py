@@ -1,4 +1,4 @@
-"""Gateway answers (200/401/402/403/404/unreachable) as seen by status and the status line."""
+"""Gateway answers (200 budget states, 401, 404, unreachable) for status and the status line."""
 
 from __future__ import annotations
 
@@ -14,29 +14,52 @@ from csu_ai import claude_settings as cs
 from csu_ai.config import balance_cache_file, msal_cache_file
 from tests.conftest import CLIENT, SECRET, TENANT, msal_cache_json
 
+OK_BODY = b'{"remaining_usd": 12.4, "currency": "USD", "state": "ok"}'
+EXHAUSTED_BODY = b'{"remaining_usd": 0.0, "currency": "USD", "state": "exhausted"}'
+NO_ALLOCATION_BODY = b'{"remaining_usd": 0.0, "currency": "USD", "state": "no_allocation"}'
+
 
 @pytest.mark.parametrize(
-    ("code", "state", "needle"),
+    ("code", "body", "state", "needle"),
     [
-        (200, gateway.OK, "accepts"),
-        (401, gateway.UNAUTHORIZED, "csu-ai login"),
-        (402, gateway.EXHAUSTED, "used up"),
-        (403, gateway.NO_ALLOCATION, "no CSU AI budget"),
-        (404, gateway.NO_ENDPOINT, "balance"),
-        (500, gateway.ERROR, "500"),
+        (200, OK_BODY, gateway.OK, "accepts"),
+        (200, EXHAUSTED_BODY, gateway.EXHAUSTED, "budget is used up"),
+        (200, NO_ALLOCATION_BODY, gateway.NO_ALLOCATION, "No CSU AI budget is assigned to you"),
+        (401, b"", gateway.UNAUTHORIZED, "csu-ai login"),
+        (404, b"", gateway.NO_ENDPOINT, "balance"),
+        (500, b"", gateway.ERROR, "500"),
     ],
 )
-def test_interpret_maps_status_codes(code, state, needle):
-    result = gateway.interpret(code, b'{"remaining_usd": 12.4}')
+def test_interpret_maps_status_and_state(code, body, state, needle):
+    result = gateway.interpret(code, body)
     assert result.state == state
     assert needle in result.message
 
 
 def test_interpret_200_reads_the_balance():
-    result = gateway.interpret(200, b'{"remaining_usd": 12.4}')
+    result = gateway.interpret(200, OK_BODY)
     assert result.balance_usd == 12.4
     assert "$12.40" in result.message
-    assert gateway.interpret(200, b"not json").balance_usd is None
+
+
+def test_interpret_200_without_a_known_state_is_an_error():
+    assert gateway.interpret(200, b'{"remaining_usd": 12.4}').state == gateway.ERROR
+    assert gateway.interpret(200, b'{"state": "maybe"}').state == gateway.ERROR
+    assert gateway.interpret(200, b"not json").state == gateway.ERROR
+
+
+def test_ok_without_a_balance_still_accepts_the_token():
+    result = gateway.interpret(200, b'{"state": "ok"}')
+    assert result.state == gateway.OK
+    assert result.balance_usd is None
+    assert "Balance was not reported" in result.message
+
+
+@pytest.mark.parametrize("body", [EXHAUSTED_BODY, NO_ALLOCATION_BODY])
+def test_no_dollar_balance_is_shown_without_an_ok_state(body):
+    result = gateway.interpret(200, body)
+    assert "$" not in result.message
+    assert result.state != gateway.OK
 
 
 class FakeResponse(io.BytesIO):
@@ -51,7 +74,7 @@ class FakeResponse(io.BytesIO):
         return False
 
 
-def patch_http(monkeypatch, status=200, body=b'{"remaining_usd": 12.4}', error=None):
+def patch_http(monkeypatch, status=200, body=OK_BODY, error=None):
     seen = []
 
     def fake_urlopen(request, timeout):
@@ -70,9 +93,10 @@ def test_fetch_budget_sends_bearer_and_maps_errors(monkeypatch):
     seen = patch_http(monkeypatch)
     assert gateway.fetch_budget("https://g/me/budget", "tok").balance_usd == 12.4
     assert seen[0].get_header("Authorization") == "Bearer tok"
-    for code in (401, 402, 403, 404):
-        patch_http(monkeypatch, status=code)
-        assert gateway.fetch_budget("https://g/me/budget", "tok").state != gateway.OK
+    patch_http(monkeypatch, status=401)
+    assert gateway.fetch_budget("https://g/me/budget", "tok").state == gateway.UNAUTHORIZED
+    patch_http(monkeypatch, status=404)
+    assert gateway.fetch_budget("https://g/me/budget", "tok").state == gateway.NO_ENDPOINT
     patch_http(monkeypatch, error=urllib.error.URLError("down"))
     assert gateway.fetch_budget("https://g/me/budget", "tok").state == gateway.UNREACHABLE
     patch_http(monkeypatch, error=TimeoutError())
@@ -86,6 +110,7 @@ def signed_in(cfg, monkeypatch, settings_path):
     monkeypatch.setenv("CSU_AI_CLIENT_ID", CLIENT)
     monkeypatch.setenv("CSU_AI_SCOPES", f"api://{CLIENT}/access_as_user")
     monkeypatch.setenv("CSU_AI_GATEWAY_URL", "https://gateway.example.edu")
+    monkeypatch.setenv("CSU_AI_HAIKU_MODEL", "claude-haiku-test")
     monkeypatch.setenv("CSU_AI_ALLOW_PLAINTEXT_CACHE", "true")
     msal_cache_file().parent.mkdir(parents=True, exist_ok=True)
     msal_cache_file().write_text(msal_cache_json(), encoding="utf-8")
@@ -93,21 +118,27 @@ def signed_in(cfg, monkeypatch, settings_path):
 
 
 @pytest.mark.parametrize(
-    ("code", "expected"),
+    ("body", "expected"),
     [
-        (200, "CSU AI GATEWAY · $12.40 left"),
-        (401, "run csu-ai login"),
-        (402, "budget used up"),
-        (403, "no budget assigned"),
+        (OK_BODY, "CSU AI GATEWAY · $12.40 left"),
+        (EXHAUSTED_BODY, "budget used up"),
+        (NO_ALLOCATION_BODY, "no budget assigned"),
     ],
 )
-def test_statusline_text(signed_in, monkeypatch, capsys, code, expected):
-    patch_http(monkeypatch, status=code)
+def test_statusline_text(signed_in, monkeypatch, capsys, body, expected):
+    patch_http(monkeypatch, body=body)
     assert cli.main(["statusline"]) == 0
     out = capsys.readouterr().out
     assert expected in out
+    assert "$0.00" not in out
     assert SECRET not in out
     assert out.endswith("\n")
+
+
+def test_statusline_401_asks_for_login(signed_in, monkeypatch, capsys):
+    patch_http(monkeypatch, status=401)
+    cli.main(["statusline"])
+    assert "run csu-ai login" in capsys.readouterr().out
 
 
 def test_statusline_balance_is_green(signed_in, monkeypatch, capsys):
@@ -164,22 +195,23 @@ def test_statusline_without_a_cached_token_does_not_refresh(signed_in, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("code", "expected"),
+    ("status_code", "body", "expected"),
     [
-        (200, "$12.40 left"),
-        (401, "rejected your token"),
-        (402, "used up"),
-        (403, "no CSU AI budget"),
-        (404, "does not offer a balance endpoint"),
+        (200, OK_BODY, "$12.40 left"),
+        (200, EXHAUSTED_BODY, "budget is used up"),
+        (200, NO_ALLOCATION_BODY, "No CSU AI budget is assigned to you"),
+        (401, b"", "rejected your token"),
+        (404, b"", "does not offer a balance endpoint"),
     ],
 )
-def test_status_command(signed_in, monkeypatch, capsys, code, expected):
-    patch_http(monkeypatch, status=code)
+def test_status_command(signed_in, monkeypatch, capsys, status_code, body, expected):
+    patch_http(monkeypatch, status=status_code, body=body)
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out
     assert "CSU AI Gateway (csu-ai on)" in out
     assert "student@colostate.edu" in out
     assert expected in out
+    assert "$0.00" not in out
     assert SECRET not in out
 
 

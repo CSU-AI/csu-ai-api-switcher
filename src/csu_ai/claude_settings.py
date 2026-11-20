@@ -4,7 +4,7 @@ What `on` changes (nothing else is touched):
 
     apiKeyHelper                        "<csu-ai> token"
     env.ANTHROPIC_BASE_URL              gateway URL
-    env.ANTHROPIC_DEFAULT_HAIKU_MODEL   configured Haiku model name
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL   gateway's current Haiku model (else the configured name)
     statusLine                          {"type": "command", "command": "<csu-ai> statusline"}
 
 For each of those keys we record in state.json the value we wrote and whatever
@@ -198,15 +198,17 @@ def shell_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def desired_values(cfg: Config) -> dict[Path_, Any]:
+def desired_values(cfg: Config, haiku_model: str | None = None) -> dict[Path_, Any]:
+    """What `on` writes. haiku_model (the gateway's Haiku) wins over the configured name."""
     exe = helper_executable()
     values: dict[Path_, Any] = {
         API_KEY_HELPER: shell_command([*exe, "token"]),
         BASE_URL: cfg.gateway_url.rstrip("/"),
         STATUS_LINE: {"type": "command", "command": shell_command([*exe, "statusline"])},
     }
-    if cfg.haiku_model:
-        values[HAIKU_MODEL] = cfg.haiku_model
+    chosen = haiku_model or cfg.haiku_model
+    if chosen:
+        values[HAIKU_MODEL] = chosen
     return values
 
 
@@ -251,7 +253,7 @@ class ChangeReport:
     notes: list[str] = field(default_factory=list)
 
 
-def turn_on(cfg: Config, settings_path: Path) -> ChangeReport:
+def turn_on(cfg: Config, settings_path: Path, haiku_model: str | None = None) -> ChangeReport:
     """Point Claude Code at the CSU gateway: URL and credential together."""
     settings = read_settings(settings_path)  # refuses invalid JSON before anything changes
     state = load_state()
@@ -266,7 +268,7 @@ def turn_on(cfg: Config, settings_path: Path) -> ChangeReport:
     report.backup = make_backup(settings_path)
     env_existed = isinstance(settings.data.get("env"), dict)
     entries = []
-    for path, value in desired_values(cfg).items():
+    for path, value in desired_values(cfg, haiku_model).items():
         current = _get(settings.data, path)
         old = _entry_for(path, state) if previous_same_file else None
         if old is not None and current == old["added"]:
@@ -295,6 +297,33 @@ def turn_on(cfg: Config, settings_path: Path) -> ChangeReport:
     write_settings(settings)
     report.notes.extend(find_conflicts(settings.data))
     return report
+
+
+def refresh_haiku_pin(settings_path: Path, haiku_model: str | None) -> str | None:
+    """Move the Haiku pin to haiku_model if CSU mode is on and the value changed.
+
+    Only the value we wrote is replaced, and the recorded value moves with it, so
+    `off` still restores what was there before `on`. If the student changed the
+    pin since `on`, it is left alone. Returns the new value, or None if nothing changed.
+    """
+    if not haiku_model:
+        return None
+    state = load_state()
+    if state is None or state.get("settings_path") != str(settings_path):
+        return None
+    if detect_mode(settings_path) != MODE_CSU:
+        return None
+    entry = _entry_for(HAIKU_MODEL, state)
+    if entry is None or entry["added"] == haiku_model:
+        return None
+    settings = read_settings(settings_path)
+    if _get(settings.data, HAIKU_MODEL) != entry["added"]:
+        return None
+    _set(settings.data, HAIKU_MODEL, haiku_model)
+    write_settings(settings)
+    entry["added"] = haiku_model
+    _save_state(state)
+    return haiku_model
 
 
 def turn_off(settings_path: Path | None = None) -> ChangeReport:

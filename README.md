@@ -88,12 +88,17 @@ The client assumes, with `Authorization: Bearer <token>`:
 
 | Status | Meaning | Shown as |
 |---|---|---|
-| 200 `{"remaining_usd": 12.4, ...}` | OK. Other fields ignored. | `$12.40 left` |
+| 200, `"state": "ok"`, `remaining_usd` | OK | `$12.40 left` |
+| 200, `"state": "exhausted"` | Budget used up | budget used up |
+| 200, `"state": "no_allocation"` | No budget assigned to you | no budget assigned |
 | 401 | Token rejected | run `csu-ai login` |
-| 402 | Budget used up | budget used up |
-| 403 | No allocation | no budget assigned |
 | 404 | Endpoint not built | balance unknown |
 | timeout / connection error | Unreachable | `offline` |
+
+The gateway answers 200 for every valid token, so 402 and 403 never mean budget
+state. `on` and `csu-ai status` also ask `GET /v1/models` for the gateway's
+current Haiku and pin `ANTHROPIC_DEFAULT_HAIKU_MODEL` to it; if that fails, the
+configured `haiku_model` is used. `token` and `statusline` never call it.
 
 To change the shape, edit `_parse_balance` in `gateway.py`.
 

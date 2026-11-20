@@ -86,6 +86,20 @@ def cmd_logout() -> int:
     return 0
 
 
+def _gateway_haiku(cfg) -> str | None:
+    """The gateway's current Haiku model, or None (use the configured name). Never raises.
+
+    Uses only the stored sign-in (get_token never opens a browser). Not called from `token`.
+    """
+    from csu_ai import auth, gateway
+
+    try:
+        info = auth.get_token(cfg)
+    except Exception:  # not signed in, or credential store trouble: fall back to the config
+        return None
+    return gateway.fetch_haiku_model(cfg.gateway_url, info.token)
+
+
 def cmd_on() -> int:
     from csu_ai import claude_settings as cs
     from csu_ai.config import claude_settings_path, load_config
@@ -93,7 +107,7 @@ def cmd_on() -> int:
     cfg = load_config()
     cfg.require_real_values("gateway_url")
     path = claude_settings_path()
-    report = cs.turn_on(cfg, path)
+    report = cs.turn_on(cfg, path, haiku_model=_gateway_haiku(cfg))
     _forget_balance()
     print(f"CSU AI Gateway is ON in {path}")
     if report.backup:
@@ -150,6 +164,11 @@ def cmd_status() -> int:
         else:
             result = gateway.fetch_budget(cfg.effective_budget_url, info.token, timeout=5)
             print(f"Gateway:   {result.message}")
+            if mode == cs.MODE_CSU:
+                haiku = gateway.fetch_haiku_model(cfg.gateway_url, info.token, timeout=5)
+                new_pin = cs.refresh_haiku_pin(path, haiku or cfg.haiku_model)
+                if new_pin:
+                    print(f"Haiku:     pinned to {new_pin}. Restart Claude Code to use it.")
 
     for note in cs.find_conflicts(_user_settings(path)):
         print(f"WARNING:   {note}")
