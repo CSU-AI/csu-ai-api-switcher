@@ -239,6 +239,41 @@ def _build_app(cfg: Config):
     )
 
 
+# MSAL adds openid, profile and offline_access only when the caller passes at
+# least one scope; with no scopes, interactive sign-in requests bare `openid`
+# and Entra issues no refresh token, so ID-token mode would expire hourly.
+# User.Read is in every new app registration and needs no admin consent.
+ID_MODE_DEFAULT_SCOPES = ("User.Read",)
+
+
+def _request_scopes(cfg: Config) -> list[str]:
+    if cfg.scopes:
+        return list(cfg.scopes)
+    return list(ID_MODE_DEFAULT_SCOPES) if cfg.token_type == "id" else []
+
+
+def _is_signed_in_account(account: dict, claims: dict) -> bool:
+    # Match on the account in this tenant, not home_account_id: for a B2B
+    # guest, home_account_id names the home tenant and never matches tid.
+    return (
+        str(account.get("local_account_id", "")).lower() == str(claims["oid"]).lower()
+        and str(account.get("realm", "")).lower() == str(claims["tid"]).lower()
+    )
+
+
+def _keep_only_signed_in_account(app, result: dict) -> None:
+    """After a sign-in, drop other accounts so refresh cannot fall back to them."""
+    claims = result.get("id_token_claims") or {}
+    if not isinstance(claims, dict) or not claims.get("oid") or not claims.get("tid"):
+        return
+    accounts = app.get_accounts()
+    if not any(_is_signed_in_account(a, claims) for a in accounts):
+        return  # never remove the account that just signed in
+    for account in accounts:
+        if not _is_signed_in_account(account, claims):
+            app.remove_account(account)
+
+
 def _error_text(result: dict) -> str:
     """A safe, short description of an MSAL error result (no tokens in these fields)."""
     code = str(result.get("error", "unknown_error"))
@@ -281,7 +316,11 @@ def get_token(cfg: Config, margin: float = HOT_PATH_MARGIN_SECONDS) -> TokenInfo
         accounts = app.get_accounts()
         if not accounts:
             raise CsuAiError(NOT_SIGNED_IN)
-        result = app.acquire_token_silent(cfg.scopes, account=accounts[0], force_refresh=True)
+        # acquire_token_silent returns None on any error; the _with_error form
+        # keeps the AADSTS code (Conditional Access, consent) for the message.
+        result = app.acquire_token_silent_with_error(
+            _request_scopes(cfg), account=accounts[0], force_refresh=True
+        )
     if not result or "error" in result:
         detail = f" ({_error_text(result)})" if result else ""
         raise CsuAiError(f"Sign-in expired{detail}. Run: csu-ai login")
@@ -296,13 +335,17 @@ def login(cfg: Config, device_code: bool = False) -> TokenInfo:
     with store_errors():
         app = _build_app(cfg)
         if device_code:
-            flow = app.initiate_device_flow(scopes=cfg.scopes)
+            flow = app.initiate_device_flow(scopes=_request_scopes(cfg))
             if "user_code" not in flow:
                 raise CsuAiError(f"Could not start device sign-in ({_error_text(flow)}).")
             print(flow["message"], flush=True)
             result = app.acquire_token_by_device_flow(flow)
         else:
-            result = app.acquire_token_interactive(cfg.scopes, prompt=msal.Prompt.SELECT_ACCOUNT)
+            result = app.acquire_token_interactive(
+                _request_scopes(cfg), prompt=msal.Prompt.SELECT_ACCOUNT
+            )
+        if result and "error" not in result:
+            _keep_only_signed_in_account(app, result)
     if not result or "error" in result:
         raise CsuAiError(f"Sign-in failed ({_error_text(result or {})}).")
     return _info_from_result(result, cfg, time.time())

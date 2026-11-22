@@ -151,3 +151,46 @@ def test_on_off_commands_end_to_end(monkeypatch, capsys, settings_path):
     assert settings_path.exists()
     assert cli.main(["off"]) == 0
     assert not settings_path.exists()
+
+
+def test_login_drops_other_accounts_so_refresh_uses_the_new_one(configured, monkeypatch):
+    old = {"home_account_id": "old.tenant", "local_account_id": "old", "realm": "tenant"}
+    # A B2B guest: home_account_id names the home tenant, not this one.
+    new = {"home_account_id": "new.home", "local_account_id": "NEW", "realm": "tenant"}
+
+    class Switch(FakeApp):
+        def get_accounts(self):
+            return [old, new]
+
+        @staticmethod
+        def _result():
+            return {**FakeApp._result(), "id_token_claims": {"oid": "new", "tid": "tenant"}}
+
+    app = Switch()
+    monkeypatch.setattr(auth, "_build_app", lambda cfg: app)
+    assert cli.main(["login"]) == 0
+    assert app.removed == [old]
+
+
+def test_login_keeps_accounts_when_none_matches_the_sign_in(configured, monkeypatch):
+    class NoMatch(FakeApp):
+        @staticmethod
+        def _result():
+            return {**FakeApp._result(), "id_token_claims": {"oid": "x", "tid": "y"}}
+
+    app = NoMatch()
+    monkeypatch.setattr(auth, "_build_app", lambda cfg: app)
+    assert cli.main(["login"]) == 0
+    assert app.removed == []
+
+
+def test_id_token_mode_without_scopes_still_requests_a_refresh_token(configured, monkeypatch):
+    monkeypatch.setenv("CSU_AI_TOKEN_TYPE", "id")
+    monkeypatch.setenv("CSU_AI_SCOPES", "")
+    app = FakeApp()
+    app._result = lambda: {"id_token": "a.b.c", "id_token_claims": {}}
+    monkeypatch.setattr(auth, "_build_app", lambda cfg: app)
+    monkeypatch.setattr(auth, "_jwt_expiry", lambda token: 9_999_999_999.0)
+    assert cli.main(["login"]) == 0
+    # MSAL adds offline_access only when at least one scope is passed.
+    assert app.calls[0] == ("interactive", list(auth.ID_MODE_DEFAULT_SCOPES))

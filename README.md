@@ -73,7 +73,7 @@ mode, `msal_cache.bin`.
 | `tenant_id` | CSU Entra tenant **GUID** (not a domain name: MSAL records tokens under the GUID, so a domain would never match the cache) | placeholder |
 | `client_id` | Public-client app registration | placeholder |
 | `scopes` | Scopes to request. Do not list `openid`, `profile`, `offline_access` (MSAL adds them and rejects duplicates) | `api://<client>/access_as_user` placeholder |
-| `token_type` | `access` (default): access token for `scopes`. `id`: the ID token (audience = client id). Settles P0 gate item 3 without a code change. | `access` |
+| `token_type` | `access` (default): access token for `scopes`. `id`: the ID token (audience = client id). Settles P0 gate item 3 without a code change. With `id` and empty `scopes`, the helper requests Graph `User.Read` so MSAL also asks for `offline_access` and sign-in can refresh. | `access` |
 | `gateway_url` | Base URL, becomes `ANTHROPIC_BASE_URL` | placeholder |
 | `budget_url` | Optional full URL if balance is not at `<gateway_url>/me/budget` | empty |
 | `haiku_model` | Becomes `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Must be a name the gateway accepts. | `claude-haiku-5-5` |

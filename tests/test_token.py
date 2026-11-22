@@ -55,7 +55,7 @@ def test_token_near_expiry_is_not_served_from_cache(configured, capsys, monkeypa
         def get_accounts(self):
             return [{"home_account_id": "x"}]
 
-        def acquire_token_silent(self, scopes, account, force_refresh):
+        def acquire_token_silent_with_error(self, scopes, account, force_refresh):
             calls.append(force_refresh)
             return {"access_token": "FRESH-TOKEN", "expires_in": 3600}
 
@@ -84,7 +84,7 @@ def test_refresh_failure_never_opens_a_browser(configured, capsys, monkeypatch):
         def get_accounts(self):
             return [{"home_account_id": "x"}]
 
-        def acquire_token_silent(self, *args, **kwargs):
+        def acquire_token_silent_with_error(self, *args, **kwargs):
             return {"error": "invalid_grant", "error_description": "AADSTS70043: expired\nTrace ID"}
 
         def acquire_token_interactive(self, *args, **kwargs):
@@ -196,7 +196,7 @@ def test_offline_refresh_gives_a_plain_message(configured, capsys, monkeypatch):
         def get_accounts(self):
             return [{"home_account_id": "x"}]
 
-        def acquire_token_silent(self, *args, **kwargs):
+        def acquire_token_silent_with_error(self, *args, **kwargs):
             raise ConnectionError("no route")
 
     monkeypatch.setattr(auth, "_build_app", lambda cfg: OfflineApp())
