@@ -4,6 +4,7 @@ app-icon.png: 1024x1024 green rounded square with a white "C" ring.
 tray-template.png: 44x44 black-on-transparent ring (macOS template image).
 Run: python3 icons-src/make_icons.py && pnpm tauri icon icons-src/app-icon.png
 """
+
 import math
 import struct
 import sys
@@ -17,8 +18,10 @@ def png(path: Path, w: int, h: int, pixel) -> None:
         rows.append(0)
         for x in range(w):
             rows.extend(pixel(x + 0.5, y + 0.5))
+
     def chunk(t: bytes, d: bytes) -> bytes:
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
     data += chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
     path.write_bytes(data)
@@ -56,6 +59,7 @@ def main() -> None:
     png(root / "app-icon.png", S, S, app)
 
     T = 44
+
     def tray(x, y):
         on = ring(x, y, T / 2, T / 2, 19, 12, 40) or math.hypot(x - T / 2, y - T / 2) <= 4.5
         return (0, 0, 0, 255) if on else (0, 0, 0, 0)
