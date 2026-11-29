@@ -142,7 +142,7 @@ def test_desktop_installed_on_windows_and_linux(tmp_path, monkeypatch):
 
 
 def test_api_desktop_result(configured, home):
-    result = api.desktop().to_dict()
+    result = api.desktop_export().to_dict()
     assert set(result) == {"path", "profile", "steps", "docs_url", "desktop_installed"}
     assert result["path"] == str(home / desktop.PROFILE_FILENAME)
     assert json.loads(Path(result["path"]).read_text()) == result["profile"]
@@ -151,16 +151,16 @@ def test_api_desktop_result(configured, home):
 
 def test_cli_desktop_human_and_json(configured, home, tmp_path, capsys):
     out = tmp_path / "x.json"
-    assert cli.main(["desktop", "--out", str(out)]) == 0
+    assert cli.main(["desktop", "export", "--out", str(out)]) == 0
     text = capsys.readouterr().out
     assert str(out) in text and "Import configuration" in text
-    assert cli.main(["--json", "desktop", "--out", str(out)]) == 0
+    assert cli.main(["--json", "desktop", "export", "--out", str(out)]) == 0
     body = json.loads(capsys.readouterr().out)
     assert body["ok"] is True and body["data"]["path"] == str(out)
 
 
 def test_cli_desktop_refuses_placeholders_and_writes_nothing(home, capsys):
-    assert cli.main(["--json", "desktop"]) == 1
+    assert cli.main(["--json", "desktop", "export"]) == 1
     body = json.loads(capsys.readouterr().out)
     assert body["error"]["code"] == "not_configured"
     assert not (home / desktop.PROFILE_FILENAME).exists()
