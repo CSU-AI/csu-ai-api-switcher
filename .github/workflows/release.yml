@@ -1,0 +1,386 @@
+# Build the CSU AI desktop app for macOS, Windows and Linux and upload it to a
+# DRAFT GitHub Release. Publishing the draft is a manual step (docs/releasing.md).
+#
+# Signing is optional and each kind is skipped cleanly when its secrets are absent:
+#   macOS    APPLE_* secrets            -> sidecar signed by build_sidecar.py, app by Tauri
+#   Windows  AZURE_* secrets + vars     -> Azure Artifact Signing via OIDC, through
+#                                          build_sidecar.py's WINDOWS_SIGN_COMMAND hook and
+#                                          Tauri's bundle.windows.signCommand
+#   Updater  TAURI_SIGNING_PRIVATE_KEY  -> without it, createUpdaterArtifacts is off for the run
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check inputs and create the draft release
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read the app version
+        id: version
+        run: |
+          version=$(jq -r .version desktop/src-tauri/tauri.conf.json)
+          tag="v${version}"
+          for f in desktop/package.json; do
+            other=$(jq -r .version "$f")
+            [ "$other" = "$version" ] || { echo "::error::$f version $other != tauri.conf.json $version"; exit 1; }
+          done
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/src-tauri/Cargo.toml | head -1)
+          [ "$cargo_version" = "$version" ] || { echo "::error::Cargo.toml version $cargo_version != tauri.conf.json $version"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the app version $version (expected $tag). Bump desktop/src-tauri/tauri.conf.json, desktop/package.json and desktop/src-tauri/Cargo.toml first."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # Fail here, before six builds start, if a CSU_* variable is missing.
+      - name: Check the defaults.toml variables
+        env:
+          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID }}
+          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID }}
+          CSU_SCOPES: ${{ vars.CSU_SCOPES }}
+          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL }}
+        run: python3 .github/scripts/write_defaults.py "$RUNNER_TEMP/defaults.toml"
+
+      - name: Check the updater public key
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          pubkey=$(jq -r .plugins.updater.pubkey desktop/src-tauri/tauri.conf.json)
+          case "$pubkey" in
+            *TODO*|*REPLACE*)
+              if [ "$HAS_UPDATER_KEY" = "true" ]; then
+                echo "::error::TAURI_SIGNING_PRIVATE_KEY is set but plugins.updater.pubkey in tauri.conf.json is still a placeholder. Commit the matching public key first (docs/releasing.md)."
+                exit 1
+              fi
+              echo "::warning::No updater key and a placeholder pubkey: this release cannot update itself."
+              ;;
+          esac
+
+      - name: Create or reuse the draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | [.id, .draft] | @tsv" | head -1)
+          if [ -n "$existing" ]; then
+            id=${existing%%$'\t'*}
+            draft=${existing##*$'\t'}
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $TAG is already published. Bump the version for a new release."
+              exit 1
+            fi
+            echo "Reusing draft release $TAG (id $id)"
+          else
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+              -f name="CSU AI $TAG" -F draft=true -F prerelease=false \
+              -f body="Draft built by the Release workflow from $GITHUB_SHA. See docs/releasing.md before publishing." \
+              --jq .id)
+            echo "Created draft release $TAG (id $id)"
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: prepare
+    environment: release
+    permissions:
+      contents: write # upload release assets
+      id-token: write # Azure OIDC (Windows signing)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Runner labels: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+          - name: macOS arm64
+            runner: macos-15
+            os: macos
+            arch: arm64
+            bundles: app,dmg
+            sidecar_python: "3.13"
+          - name: macOS x64
+            runner: macos-15-intel
+            os: macos
+            arch: x64
+            bundles: app,dmg
+            sidecar_python: "3.13"
+          - name: Windows x64
+            runner: windows-2022
+            os: windows
+            arch: x64
+            bundles: nsis # no MSI: it skips hooks.nsh (prepare-uninstall)
+            sidecar_python: "3.13"
+          - name: Windows arm64
+            runner: windows-11-arm
+            os: windows
+            arch: arm64
+            bundles: nsis
+            # cryptography (via msal) ships no win_arm64 wheel, so the sidecar is
+            # x64 Python and runs under Windows 11's x64 emulation. The app is arm64.
+            sidecar_python: cpython-3.13-windows-x86_64-none
+            sidecar_arch: x64
+          # Oldest Ubuntu image per arch for the widest glibc reach.
+          - name: Linux x64
+            runner: ubuntu-22.04
+            os: linux
+            arch: x64
+            bundles: deb,rpm,appimage
+            sidecar_python: "3.13"
+          - name: Linux arm64
+            runner: ubuntu-22.04-arm
+            os: linux
+            arch: arm64
+            bundles: deb,rpm,appimage
+            sidecar_python: "3.13"
+    runs-on: ${{ matrix.runner }}
+    env:
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+      HAS_AZURE: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' && vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf xdg-utils file
+
+      - uses: astral-sh/setup-uv@v7
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          key: release-${{ matrix.os }}-${{ matrix.arch }}
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate defaults.toml
+        env:
+          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID }}
+          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID }}
+          CSU_SCOPES: ${{ vars.CSU_SCOPES }}
+          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL }}
+        run: uv run --no-project --python 3.13 python .github/scripts/write_defaults.py "$RUNNER_TEMP/defaults.toml"
+
+      # ---------------------------------------------------------------- macOS signing
+      - name: Import the Apple signing certificate
+        if: matrix.os == 'macos' && env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          # The sidecar is signed by build_sidecar.py before `tauri build`, so the
+          # identity must be in a keychain now. Tauri then reuses it (we do not pass
+          # APPLE_CERTIFICATE to the Tauri step, so it is imported only once).
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Prepare Apple notarization key
+        if: matrix.os == 'macos' && env.HAS_APPLE_CERT == 'true' && env.HAS_APPLE_NOTARY == 'true'
+        env:
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          # Tauri's names: APPLE_API_KEY is the Key ID, APPLE_API_KEY_PATH the .p8 file.
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$key_path"
+          {
+            echo "APPLE_API_KEY=$APPLE_API_KEY_ID"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            echo "APPLE_API_KEY_PATH=$key_path"
+          } >> "$GITHUB_ENV"
+
+      - name: Note unsigned macOS build
+        if: matrix.os == 'macos' && env.HAS_APPLE_CERT != 'true'
+        run: echo "::warning::APPLE_CERTIFICATE / APPLE_SIGNING_IDENTITY not set; the macOS ${{ matrix.arch }} build is unsigned and not notarized."
+
+      # -------------------------------------------------------------- Windows signing
+      - name: Azure login (OIDC)
+        if: matrix.os == 'windows' && env.HAS_AZURE == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the .NET runtime for the signing dlib
+        if: matrix.os == 'windows' && env.HAS_AZURE == 'true'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+          architecture: x64 # the dlib is x64 only; runs emulated on windows-11-arm
+
+      - name: Prepare Windows signing
+        if: matrix.os == 'windows' && env.HAS_AZURE == 'true'
+        shell: pwsh
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $version = '1.0.151'
+          $nupkg = Join-Path $dir 'client.zip'
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$version/microsoft.artifactsigning.client.$version.nupkg" -OutFile $nupkg
+          Expand-Archive -Path $nupkg -DestinationPath (Join-Path $dir 'client') -Force
+          $dlib = Join-Path $dir 'client\bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path $dlib)) { throw "dlib not found at $dlib" }
+
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Sort-Object { [version]$_.Directory.Parent.Name } -ErrorAction SilentlyContinue |
+            Select-Object -Last 1
+          if (-not $signtool) { throw 'x64 signtool.exe not found in the Windows SDK' }
+
+          $metadata = Join-Path $dir 'metadata.json'
+          @{
+            Endpoint               = $env:AZURE_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:AZURE_SIGNING_ACCOUNT
+            CertificateProfileName = $env:AZURE_SIGNING_PROFILE
+          } | ConvertTo-Json | Set-Content -Path $metadata -Encoding utf8
+
+          $script = Join-Path $env:GITHUB_WORKSPACE '.github\scripts\sign-windows.ps1'
+          @(
+            "SIGNTOOL_PATH=$($signtool.FullName)"
+            "SIGN_DLIB_PATH=$dlib"
+            "SIGN_METADATA=$metadata"
+            "SIGN_SCRIPT=$script"
+            # build_sidecar.py hook: {file} is replaced per .exe/.dll/.pyd.
+            "WINDOWS_SIGN_COMMAND=pwsh -NoProfile -File $script {file}"
+          ) | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          Write-Host "signtool: $($signtool.FullName)"
+
+      - name: Note unsigned Windows build
+        if: matrix.os == 'windows' && env.HAS_AZURE != 'true'
+        run: echo "::warning::Azure Artifact Signing secrets/vars not set; the Windows ${{ matrix.arch }} build is unsigned."
+
+      # ---------------------------------------------------------------------- sidecar
+      - name: Build the csu-ai sidecar
+        run: >-
+          uv run --no-project --python 3.13 python packaging/pyinstaller/build_sidecar.py
+          --defaults "$RUNNER_TEMP/defaults.toml"
+          --python "${{ matrix.sidecar_python }}"
+
+      - name: Check the sidecar architecture
+        env:
+          EXPECT: ${{ matrix.sidecar_arch || matrix.arch }}
+        run: |
+          dir=desktop/src-tauri/resources/csu-ai-cli
+          case "${{ matrix.os }}" in
+            macos)
+              got=$(lipo -archs "$dir/csu-ai")
+              want=$([ "$EXPECT" = arm64 ] && echo arm64 || echo x86_64) ;;
+            linux)
+              got=$(file -b "$dir/csu-ai")
+              want=$([ "$EXPECT" = arm64 ] && echo aarch64 || echo x86-64) ;;
+            windows)
+              got=$(uv run --no-project python -c "import struct,sys; d=open(sys.argv[1],'rb').read(4096); o=struct.unpack_from('<I',d,0x3c)[0]; print({0x8664:'x64',0xaa64:'arm64',0x14c:'x86'}.get(struct.unpack_from('<H',d,o+4)[0],'unknown'))" "$dir/csu-ai.exe")
+              want=$EXPECT ;;
+          esac
+          echo "sidecar: $got (want $want)"
+          case "$got" in *"$want"*) ;; *) echo "::error::sidecar is $got, expected $want"; exit 1 ;; esac
+
+      # ------------------------------------------------------------------------ Tauri
+      - name: Write the CI Tauri config overlay
+        id: overlay
+        run: |
+          out="$RUNNER_TEMP/tauri.ci.conf.json"
+          [ "${{ matrix.os }}" = windows ] && out=$(cygpath -m "$out")
+          sign_script=""
+          if [ "${{ matrix.os }}" = windows ] && [ "$HAS_AZURE" = true ]; then
+            sign_script=$(cygpath -m "$SIGN_SCRIPT")
+          fi
+          SIGN_SCRIPT_PATH="$sign_script" uv run --no-project python - "$out" <<'PY'
+          import json, os, sys
+          overlay = {"bundle": {}}
+          if os.environ["HAS_UPDATER_KEY"] != "true":
+              overlay["bundle"]["createUpdaterArtifacts"] = False
+          script = os.environ.get("SIGN_SCRIPT_PATH")
+          if script:
+              # Object form: Tauri replaces %1 with each file (app exe, installer).
+              overlay["bundle"]["windows"] = {"signCommand": {
+                  "cmd": "pwsh", "args": ["-NoProfile", "-File", script, "%1"]}}
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(overlay, f, indent=2)
+          print(json.dumps(overlay, indent=2))
+          PY
+          echo "path=$out" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_UPDATER_KEY" != true ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set; no updater artifacts or latest.json for this run."
+          fi
+
+      - name: Build the app and upload to the draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: pnpm tauri
+          args: --bundles ${{ matrix.bundles }} --config ${{ steps.overlay.outputs.path }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseDraft: true
+          uploadUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}
+          updaterJsonPreferNsis: true
+          releaseAssetNamePattern: CSU-AI_[version]_[arch][setup][ext]

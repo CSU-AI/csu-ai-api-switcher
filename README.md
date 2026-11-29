@@ -17,14 +17,20 @@ Status: pilot. Nothing is released yet.
 
 ## Download
 
-Get the app from [GitHub Releases](<RELEASES-URL>) (placeholder until the
-release workflow exists):
+Get the app from [GitHub Releases](https://github.com/CSU-AI/csu-ai-api-switcher/releases)
+(none published yet; see [docs/releasing.md](docs/releasing.md)):
 
 | OS | File |
 |---|---|
-| macOS (Apple silicon and Intel) | `CSU-AI-<version>.dmg` (drag the app to Applications first) |
-| Windows | `CSU-AI-<version>-setup.exe` |
-| Linux | `CSU-AI-<version>.deb` (AppImage only once the app copies its helper out of the AppImage mount, which Claude Code cannot rely on) |
+| macOS, Apple silicon | `CSU-AI_<version>_aarch64.dmg` (drag the app to Applications first) |
+| macOS, Intel | `CSU-AI_<version>_x64.dmg` |
+| Windows x64 / Arm | `CSU-AI_<version>_x64-setup.exe` / `CSU-AI_<version>_arm64-setup.exe` |
+| Linux x64 / arm64 | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, RHEL) or `.AppImage` |
+
+The AppImage works too: on first launch the app copies its helper out of the
+AppImage mount to `~/.local/share/csu-ai/cli/<version>/`, so Claude Code keeps
+working after the AppImage is closed. The Linux packages are built on Ubuntu
+22.04 and need glibc 2.35 or newer.
 
 On macOS, move the app to Applications and run it from there, not from the
 mounted disk image or Downloads. Claude Code would lose the helper when the
@@ -325,7 +331,9 @@ Signing: on macOS, set `APPLE_SIGNING_IDENTITY` and the script signs every
 nested Mach-O file deepest first, then the executable, with the hardened
 runtime and `packaging/pyinstaller/entitlements.plist`. On Windows,
 `WINDOWS_SIGN_COMMAND` (with a `{file}` placeholder) runs per `.exe`/`.dll`/
-`.pyd`. Neither path has been tested with a real certificate yet.
+`.pyd`; the release workflow points it at Azure Artifact Signing
+(`.github/scripts/sign-windows.ps1`). Neither path has been tested with a real
+certificate yet. Releases: [docs/releasing.md](docs/releasing.md).
 
 ## Run the tests
 
@@ -387,8 +395,8 @@ is the `not_configured` tenant one rather than "Not signed in").
 Run the pilot with the real CSU gateway URL, Entra client ID, tenant ID and
 API scope baked into `defaults.toml`: import the `csu-ai desktop` profile in
 Claude Desktop and confirm sign-in, billing and switching back to a personal
-account. Then add the release workflow that builds and signs the desktop app
-for macOS, Windows and Linux and publishes it to GitHub Releases.
+account. Then cut the first release with the release workflow
+(`.github/workflows/release.yml`, steps in [docs/releasing.md](docs/releasing.md)).
 
 ## Release testing
 

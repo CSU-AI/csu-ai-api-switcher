@@ -122,11 +122,23 @@ def build(python: str, defaults: Path | None) -> Path:
     return bundle
 
 
+# Tracked placeholder that keeps the (otherwise git-ignored) resource dir in git.
+KEEP = {".gitkeep"}
+
+
 def copy_bundle(bundle: Path, out: Path) -> Path:
     if out.exists():
-        shutil.rmtree(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(bundle, out, symlinks=True)
+        # Empty the dir but keep tracked placeholders (.gitkeep), so a build
+        # never shows up as a deleted file in `git status`.
+        for child in out.iterdir():
+            if child.name in KEEP:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(bundle, out, symlinks=True, dirs_exist_ok=True)
     log(f"copied {bundle} -> {out}")
     return out
 
