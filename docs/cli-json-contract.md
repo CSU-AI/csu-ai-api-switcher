@@ -132,3 +132,27 @@ Exit 0 even when already off.
 Release builds ship `defaults.toml` next to the frozen executable (or in
 `sys._MEIPASS`). Precedence, lowest first: `defaults.toml`, `config.toml`,
 `CSU_AI_*` env vars. Dev builds have no defaults file and behave as today.
+
+### `csu-ai --json desktop [--out PATH]`
+
+Builds the Claude Desktop gateway profile (schema in README "Claude Desktop
+pilot") from the effective config, writes it atomically to PATH (default:
+`csu-ai-gateway-profile.json` in the user's Downloads folder, falling back to
+home), and returns the import steps. Fails with `not_configured` if any
+placeholder value remains. The profile holds public configuration only.
+
+```json
+{"ok": true, "data": {
+  "path": "/Users/x/Downloads/csu-ai-gateway-profile.json",
+  "profile": {"deploymentDisplayName": "CSU AI Gateway", "inferenceProvider": "gateway", "...": "..."},
+  "steps": ["Open Claude Desktop ...", "..."],
+  "docs_url": "https://claude.com/docs/third-party/claude-desktop/in-app-configuration#set-up-a-device-without-mdm",
+  "desktop_installed": true | false | null
+}}
+```
+
+Config keys used: `gateway_url` (base URL without `/v1`), `client_id`,
+`tenant_id` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`),
+`scopes` (joined with spaces), and `desktop_bearer_token_type`
+(default `access_token`). `desktop_installed` is a best-effort check for the
+Claude Desktop app on this OS; null when unknown.
