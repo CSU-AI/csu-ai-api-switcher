@@ -10,8 +10,13 @@ The app does three things:
 - **Sign in with CSU.** Uses your CSU Microsoft account in the browser.
 - **Turn the CSU gateway on or off for Claude Code.** On, Claude Code uses
   your CSU budget. Off, it goes back to your personal login exactly as before.
-- **Set up Claude Desktop.** Writes a CSU gateway profile and walks you through
-  importing it in Claude Desktop.
+- **Switch Claude Desktop** between **Claude Pro** (your own account) and the
+  **CSU Gateway** with one click. Claude Desktop restarts to switch.
+
+Your remaining CSU AI balance is always at the top of the app.
+
+You need the latest Claude Desktop. Update it before you switch to the CSU
+Gateway; the app shows the version it found.
 
 Status: pilot. Nothing is released yet.
 
@@ -47,11 +52,20 @@ Button names below are provisional until the app's UI is final.
    Claude Code sessions. While CSU is on, Claude Code shows a green
    `CSU AI GATEWAY · $12.40 left` line.
 3. Click **Turn off** to go back to your personal Claude account.
-4. For Claude Desktop, click **Set up Claude Desktop** and follow the steps
-   shown (import the profile, then sign in with your CSU account).
+4. For Claude Desktop, choose **CSU Gateway** in the Claude Desktop card. If
+   Claude Desktop is open, the app asks first, then quits and reopens it (save
+   your work in Claude Desktop before you confirm). The first time, Claude
+   Desktop sends you to the CSU sign-in page in your browser. Choose
+   **Claude Pro** to go back to your own Claude account. The menu-bar (tray)
+   icon has the same switch.
+5. If the switch says it can't change Claude Desktop, open **Advanced: set up
+   manually** in the same card. It saves a profile file and shows how to
+   import it in Claude Desktop yourself.
 
 Before you uninstall, use **Prepare to uninstall** (the Windows uninstaller
-does this for you) so Claude Code gets your personal settings back.
+does this for you) so Claude Code gets your personal settings back and Claude
+Desktop goes back to Claude Pro. The Windows uninstaller skips the Claude
+Desktop part if Claude Desktop is open; switch to Claude Pro first.
 
 ### What does not work on the CSU gateway
 
@@ -96,7 +110,9 @@ csu-ai --help
 | `csu-ai on` | Use your CSU budget in Claude Code. Restart Claude Code afterwards. |
 | `csu-ai off` | Go back to your personal Claude account. |
 | `csu-ai status` | Shows which mode is on, your sign-in, your balance, and warnings. Never shows your token. |
-| `csu-ai desktop` | Write the Claude Desktop profile (to Downloads) and print the import steps. |
+| `csu-ai desktop on` / `off` | Switch Claude Desktop to the CSU Gateway / back to Claude Pro. Add `--restart` to quit and reopen a running Claude Desktop. |
+| `csu-ai desktop status` | Which one Claude Desktop uses. |
+| `csu-ai desktop export` | Fallback: write the profile (to Downloads) and print the manual import steps. |
 | `csu-ai logout` | Delete the stored sign-in. |
 
 Do not use `/login` in Claude Code to switch: while CSU is on it has no
@@ -137,7 +153,8 @@ Claude Code ──runs every ~5 min──> csu-ai token ──reads──> OS cr
 | `src/csu_ai/config.py` | Paths, `defaults.toml` < `config.toml` < `CSU_AI_*` layers, placeholders. |
 | `src/csu_ai/auth.py` | Credential store, hot-path cache read, MSAL login/silent refresh/logout. |
 | `src/csu_ai/claude_settings.py` | `on` / `off`: edit `settings.json`, backups, state file, helper path, conflict warnings. |
-| `src/csu_ai/desktop.py` | Claude Desktop gateway profile and import steps. |
+| `src/csu_ai/desktop.py` | Claude Desktop gateway profile (with banner) and manual import steps. |
+| `src/csu_ai/claude_desktop.py` | `desktop on` / `off` / `status`: Claude Desktop's config library, backups, state, quit/relaunch. |
 | `src/csu_ai/gateway.py` | `GET /me/budget` and `/v1/models`: status mapping (pure function) and the HTTP call. |
 | `src/csu_ai/statusline.py` | Status line text, 60-second balance cache. |
 | `src/csu_ai/errors.py` | `CsuAiError` and its stable error codes. |
@@ -157,8 +174,10 @@ uses the standard library.
 | `csu-ai status` | Mode, sign-in, token life, gateway answer, conflict warnings. Never prints the token. |
 | `csu-ai logout` | Removes the account from the MSAL cache. |
 | `csu-ai config [--init]` | Shows effective configuration; `--init` writes `config.toml`. |
-| `csu-ai desktop [--out PATH]` | Writes the Claude Desktop profile and prints the import steps. |
-| `csu-ai prepare-uninstall` | Runs `off`; exit 0 even when already off. For uninstallers. |
+| `csu-ai desktop status` | Claude Desktop mode (`pro`, `gateway`, `other`, `unknown`), installed, version, running. |
+| `csu-ai desktop on\|off [--restart]` | Switch Claude Desktop (see "Claude Desktop" below). |
+| `csu-ai desktop export [--out PATH]` | Writes the Claude Desktop profile for manual import and prints the steps. |
+| `csu-ai prepare-uninstall [--restart]` | Runs `off` and `desktop off` (removing our profile); exit 0 even when already off. For uninstallers. |
 | `csu-ai statusline` | Internal. Claude Code status line. |
 
 `--json` before the command (`csu-ai --json status`) prints one JSON object
@@ -205,9 +224,16 @@ Settings come from three layers, lowest first:
 | `haiku_model` | Becomes `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Must be a name the gateway accepts. | `claude-haiku-5-5` |
 | `allow_plaintext_cache` | Keep the sign-in in a `0600` file instead of the OS store | `false` |
 | `desktop_bearer_token_type` | Token Claude Desktop sends to the gateway: `access_token` or `id_token` | `access_token` |
-| `desktop_credential_kind` | Claude Desktop sign-in kind: `interactive` (all Desktop releases; newer ones show a deprecation warning) or `external-idp` (newer releases only) | `interactive` |
+| `desktop_credential_kind` | Claude Desktop sign-in kind: `external-idp` (current Claude Desktop, which students must run) or `interactive` (deprecated; Desktop shows a warning) | `external-idp` |
+| `desktop_banner_enabled` | Show a banner in Claude Desktop while it uses the CSU profile | `true` |
+| `desktop_banner_text` | Banner text: one line, 1-200 characters | `You're using Claude through the CSU AI Gateway` |
+| `desktop_banner_color` | Banner background, `#RRGGBB` (text is white) | `#1E4D2B` |
+| `desktop_banner_link` | Optional `https://` link on the banner (no user name or password) | empty |
+| `desktop_display_subtitle` | Optional subtitle under "CSU AI Gateway" in Claude Desktop, 1-60 characters | empty |
 
-All "REPLACE" values must be set before `login`, `on` or `desktop` will run.
+All "REPLACE" values must be set before `login`, `on`, `desktop on` or
+`desktop export` will run. Invalid banner values stop `desktop on` and
+`desktop export` with `not_configured`.
 
 ### Expected `/me/budget` response
 
@@ -270,31 +296,81 @@ flags from Claude Code) uses the same store.
 ## Claude Desktop
 
 Claude Desktop does not run `apiKeyHelper`. It signs in to the gateway itself
-once a gateway profile is imported. `csu-ai desktop` builds that profile from
-the configuration and writes it to `csu-ai-gateway-profile.json` in Downloads
-(or home):
+(browser SSO against CSU Entra) when its CSU profile is applied. The profile,
+built from the configuration:
 
 ```json
 {
   "deploymentDisplayName": "CSU AI Gateway",
   "inferenceProvider": "gateway",
   "inferenceGatewayBaseUrl": "https://gateway.example.edu",
-  "inferenceCredentialKind": "interactive",
+  "inferenceCredentialKind": "external-idp",
   "inferenceGatewayOidc": {
     "clientId": "<client_id>",
     "issuer": "https://login.microsoftonline.com/<tenant_id>/v2.0",
     "bearerTokenType": "access_token",
     "scopes": "api://<gateway API application ID>/access_as_user"
+  },
+  "banner": {
+    "enabled": true,
+    "text": "You're using Claude through the CSU AI Gateway",
+    "backgroundColor": "#1E4D2B",
+    "textColor": "#FFFFFF"
   }
 }
 ```
 
 The gateway URL is written without `/v1` (Desktop adds `/v1/messages`). With
 `desktop_bearer_token_type = "id_token"`, `offline_access` is added to the
-scopes, because Desktop does not add it for explicit scopes. The file holds
-public configuration only.
+scopes, because Desktop does not add it for explicit scopes. The profile holds
+public configuration only. The `banner` key is Anthropic's documented
+[banner](https://claude.com/docs/third-party/claude-desktop/configuration#banner);
+it lives only in our profile, so it shows in gateway mode and disappears in
+Claude Pro mode.
 
-Import steps (from Anthropic's
+### The switch (`csu-ai desktop on` / `off`)
+
+Claude Desktop keeps a local configuration library in
+`Claude-3p/configLibrary/` (macOS `~/Library/Application Support`, Windows
+`%LOCALAPPDATA%`, Linux `$XDG_CONFIG_HOME` or `~/.config`): `_meta.json` lists
+the saved configurations and which one is applied, and each is `<id>.json`.
+`deploymentMode` in `claude_desktop_config.json` picks Anthropic sign-in
+(`"1p"`) or third-party inference (`"3p"`).
+
+- `on` writes our profile as `configLibrary/<fixed id>.json` (adding
+  `inferenceGatewayOidc.appendOfflineAccess: true`, which Desktop's own Import
+  adds), registers it as "CSU AI Gateway" in `_meta.json`, applies it
+  (`appliedId`), and sets `deploymentMode` to `"3p"` in both
+  `Claude/claude_desktop_config.json` and `Claude-3p/claude_desktop_config.json`.
+  Our keys are always rewritten from the current configuration, so an app
+  update reaches the saved profile; keys Desktop or the student added stay.
+- `off` sets `"1p"` in both, removes our entry, and puts back the configuration
+  that was applied before `on` (if it still exists). Every other entry and key
+  stays. When Desktop has not touched the files since `on`, they are restored
+  byte for byte.
+- Claude Desktop rewrites its files when it quits, so nothing is written while
+  it runs. Without `--restart` a running Desktop gives `desktop_running`; with
+  it, the CLI quits Desktop gracefully (macOS: AppleScript `quit`, then
+  SIGTERM; Windows: `taskkill`, then `/F`; Linux: SIGTERM), waits up to 20 s,
+  writes, and reopens it. The app asks the student before it passes
+  `--restart`.
+- Every write is backed up to `<csu-ai config dir>/claude-desktop-backups/`
+  (last 10 kept, private to the user), is atomic, and is rolled back if a later
+  file fails. A file in a shape we do not understand is refused with
+  `desktop_format_unknown`; the app then points to the manual set-up.
+- `status` reports `claude_desktop.mode`: `pro`, `gateway`, `other` (another
+  third-party profile is applied, for example one imported by hand) or
+  `unknown`, read from `Claude/claude_desktop_config.json`.
+
+The file layout and the `_meta.json` edit follow
+[cc-switch](https://github.com/farion1231/cc-switch) (MIT); see
+[desktop/THIRD_PARTY_NOTICES.md](desktop/THIRD_PARTY_NOTICES.md).
+
+### Manual fallback (`csu-ai desktop export`)
+
+`csu-ai desktop export` writes the same profile to
+`csu-ai-gateway-profile.json` in Downloads (or home). Import steps (from
+Anthropic's
 [in-app configuration](https://claude.com/docs/third-party/claude-desktop/in-app-configuration#set-up-a-device-without-mdm)
 and [gateway SSO](https://claude.com/docs/third-party/claude-desktop/gateway#set-up-single-sign-on)
 pages, read 2026-11-28): turn on Developer mode (macOS: Help > Troubleshooting
@@ -308,10 +384,10 @@ Entra setup for Desktop: the app registration must be a public client
 `http://127.0.0.1/callback` (not `localhost`). The CLI's MSAL browser flow
 uses the separate `http://localhost` redirect.
 
-To confirm in the pilot: that Desktop accepts a hand-written profile (the docs
-describe importing a file made by Export > JSON config), the exact shape of
-`inferenceGatewayOidc` in that export (object or JSON string), and how a
-student switches back to the personal account (Anthropic's pages do not say).
+To confirm in the pilot: that Desktop picks up a profile written straight into
+its configuration library (no Import) and keeps the CSU sign-in across
+Pro → CSU → Pro → CSU, that the banner shows only in gateway mode, and the
+Windows and Linux process names and install paths used by `--restart`.
 
 ## Packaging the desktop sidecar
 
@@ -394,9 +470,8 @@ is the `not_configured` tenant one rather than "Not signed in").
 ## Next milestone
 
 Run the pilot with the real CSU gateway URL, Entra client ID, tenant ID and
-API scope baked into `defaults.toml`: import the `csu-ai desktop` profile in
-Claude Desktop and confirm sign-in, billing and switching back to a personal
-account. Then cut the first release with the release workflow
+API scope baked into `defaults.toml`: switch Claude Desktop to the CSU
+Gateway and confirm sign-in, billing and switching back to Claude Pro. Then cut the first release with the release workflow
 (`.github/workflows/release.yml`, steps in [docs/releasing.md](docs/releasing.md)).
 
 ## Release testing
@@ -407,8 +482,9 @@ unmanaged device on each OS and a real CSU student account off campus.
 - Run CLI sign-in and `on` → `off` → `on`. Verify that personal settings
   are restored and that Windows can run the helper from a path with spaces.
   On Linux, test with the desktop keyring and libsecret.
-- Import the Desktop profile and switch Pro → CSU → Pro → CSU. Record which
-  sign-ins survive and check the CSU display name before sending a request.
+- Use the app's Claude Desktop switch Pro → CSU → Pro → CSU, with Desktop
+  open and closed. Record which sign-ins survive, check the CSU display name
+  and banner before sending a request, and that the banner is gone in Pro.
 - Confirm streaming and token refresh in each CSU client. Verify that CSU
   requests debit the right allocation and personal requests do not.
 - Confirm that the VS Code extension picks up the CLI configuration.
