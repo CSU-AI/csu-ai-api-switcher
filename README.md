@@ -1,27 +1,110 @@
-# CSU AI API Switcher
+# CSU AI
 
-`csu-ai` signs users in with CSU Entra and switches Claude Code between the
-CSU AI Gateway and their personal Claude login. The VS Code extension can use
-the same Claude Code settings. Claude Desktop has its own profile import and
-sign-in. This repository contains the client, extracted from
-`clients/csu-ai` on the gateway repository's `allotment-design` branch.
+CSU AI is a desktop app for CSU students and staff. It connects Claude to the
+CSU AI Gateway, so Claude use is billed to your CSU AI budget instead of your
+own account. It works with Claude Code (terminal and VS Code) and Claude
+Desktop. Your personal Claude subscription is never changed.
 
-The Python package is ready for local development with Python 3.11 or later.
-The tests mock MSAL and gateway calls. Live sign-in, billing, and switching
-are still pilot acceptance tests.
+The app does three things:
 
-## Next milestone
+- **Sign in with CSU.** Uses your CSU Microsoft account in the browser.
+- **Turn the CSU gateway on or off for Claude Code.** On, Claude Code uses
+  your CSU budget. Off, it goes back to your personal login exactly as before.
+- **Set up Claude Desktop.** Writes a CSU gateway profile and walks you through
+  importing it in Claude Desktop.
 
-Test a Claude Desktop export with the real CSU gateway URL, Entra client ID,
-tenant ID, and API scope. Then add a `csu-ai desktop` command that saves the
-tested profile and shows the import steps. Use Desktop's built-in account
-switching so students can return to personal Pro from the same installation.
-Package downloads for macOS, Windows, and Linux after device testing.
+Status: pilot. Nothing is released yet.
 
+## Download
+
+Get the app from [GitHub Releases](<RELEASES-URL>) (placeholder until the
+release workflow exists):
+
+| OS | File |
+|---|---|
+| macOS (Apple silicon and Intel) | `CSU-AI-<version>.dmg` (drag the app to Applications first) |
+| Windows | `CSU-AI-<version>-setup.exe` |
+| Linux | `CSU-AI-<version>.deb` (AppImage only once the app copies its helper out of the AppImage mount, which Claude Code cannot rely on) |
+
+On macOS, move the app to Applications and run it from there, not from the
+mounted disk image or Downloads. Claude Code would lose the helper when the
+image is ejected (or when macOS runs a quarantined app from a temporary copy),
+so the app refuses to turn CSU on from there.
+
+## Using it
+
+Button names below are provisional until the app's UI is final.
+
+1. Open CSU AI and click **Sign in**. Sign in with your CSU account in the
+   browser.
+2. Click **Turn on** to use your CSU budget in Claude Code. Restart any open
+   Claude Code sessions. While CSU is on, Claude Code shows a green
+   `CSU AI GATEWAY · $12.40 left` line.
+3. Click **Turn off** to go back to your personal Claude account.
+4. For Claude Desktop, click **Set up Claude Desktop** and follow the steps
+   shown (import the profile, then sign in with your CSU account).
+
+Before you uninstall, use **Prepare to uninstall** (the Windows uninstaller
+does this for you) so Claude Code gets your personal settings back.
+
+### What does not work on the CSU gateway
+
+Remote Control, cloud sessions, voice dictation, claude.ai connectors, and plan
+usage bars are not available. Some web or server-side tools may not work either
+(to be confirmed).
+
+Claude Code still sends some background traffic outside the gateway to Anthropic
+and other services (version checks, telemetry, release notes). Confirm the
+pilot's background traffic settings before publishing this guide.
+
+### Who to ask
+
+<CS support contact / course instructor / office hours>. Include what the
+app's status screen shows (it never shows your token).
+
+The desktop app lives in `desktop/` (Tauri). It runs the bundled `csu-ai`
+command line tool for every action; see
+[docs/cli-json-contract.md](docs/cli-json-contract.md).
+
+- [Advanced: command line](#advanced-command-line)
 - [Developer guide](#developer-guide)
-- [Claude Desktop pilot](#claude-desktop-pilot)
-- [Release testing](#release-testing)
-- [Student guide (draft)](#student-guide-draft)
+
+---
+
+# Advanced: command line
+
+Most people should use the app. The `csu-ai` command line tool is for power
+users and machines without a desktop, such as SSH sessions and HPC login
+nodes. It does the same things as the app.
+
+Install it with [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```bash
+uv tool install <CSU download location of csu-ai>
+csu-ai --help
+```
+
+| Command | Does |
+|---|---|
+| `csu-ai login` | Sign in in the browser. No browser (SSH, HPC)? `csu-ai login --device-code` |
+| `csu-ai on` | Use your CSU budget in Claude Code. Restart Claude Code afterwards. |
+| `csu-ai off` | Go back to your personal Claude account. |
+| `csu-ai status` | Shows which mode is on, your sign-in, your balance, and warnings. Never shows your token. |
+| `csu-ai desktop` | Write the Claude Desktop profile (to Downloads) and print the import steps. |
+| `csu-ai logout` | Delete the stored sign-in. |
+
+Do not use `/login` in Claude Code to switch: while CSU is on it has no
+effect. In Claude Code, `/status` shows the base URL and credential source.
+
+VS Code extension: after `csu-ai on`, add `"claudeCode.disableLoginPrompt": true`
+to your VS Code settings so the extension does not ask for an Anthropic sign-in.
+
+If `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set in your shell, remove
+it first (`unset ANTHROPIC_API_KEY`); it would be sent instead of your CSU
+sign-in. `csu-ai status` warns if it finds one.
+
+On Linux without a desktop keyring, `csu-ai login --allow-plaintext-cache`
+keeps the sign-in in a file only you can read (less safe).
 
 ---
 
@@ -43,27 +126,40 @@ Claude Code ──runs every ~5 min──> csu-ai token ──reads──> OS cr
 
 | File | Job |
 |---|---|
-| `src/csu_ai/cli.py` | Commands. `token` and `statusline` skip argparse for speed. |
-| `src/csu_ai/config.py` | Paths, `config.toml`, `CSU_AI_*` overrides, placeholders. |
+| `src/csu_ai/cli.py` | Commands and `--json` output. `token` and `statusline` skip argparse for speed. |
+| `src/csu_ai/api.py` | One function per command, returning dataclasses (`to_dict()` is the JSON `data`). No printing. |
+| `src/csu_ai/config.py` | Paths, `defaults.toml` < `config.toml` < `CSU_AI_*` layers, placeholders. |
 | `src/csu_ai/auth.py` | Credential store, hot-path cache read, MSAL login/silent refresh/logout. |
-| `src/csu_ai/claude_settings.py` | `on` / `off`: edit `settings.json`, backups, state file, conflict warnings. |
-| `src/csu_ai/gateway.py` | `GET /me/budget`: status-code mapping (pure function) and the HTTP call. |
+| `src/csu_ai/claude_settings.py` | `on` / `off`: edit `settings.json`, backups, state file, helper path, conflict warnings. |
+| `src/csu_ai/desktop.py` | Claude Desktop gateway profile and import steps. |
+| `src/csu_ai/gateway.py` | `GET /me/budget` and `/v1/models`: status mapping (pure function) and the HTTP call. |
 | `src/csu_ai/statusline.py` | Status line text, 60-second balance cache. |
+| `src/csu_ai/errors.py` | `CsuAiError` and its stable error codes. |
+| `packaging/pyinstaller/` | Frozen sidecar build for the desktop app. |
 | `tests/` | pytest. No network, MSAL mocked. |
 
-Dependencies: `msal`, `msal-extensions`. HTTP uses the standard library.
+Dependencies: `msal`, `msal-extensions`, and `secretstorage` on Linux. HTTP
+uses the standard library.
 
 ## Commands
 
 | Command | Does |
 |---|---|
-| `csu-ai login [--device-code] [--allow-plaintext-cache]` | Browser sign-in (auth code + PKCE). Device code as fallback. |
+| `csu-ai login [--device-code] [--allow-plaintext-cache]` | Browser sign-in (auth code + PKCE, 5-minute timeout). Device code as fallback. |
 | `csu-ai token` | Prints the token, nothing else. Never interactive. Errors on stderr, exit 1. |
 | `csu-ai on` / `off` | Edit `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). |
 | `csu-ai status` | Mode, sign-in, token life, gateway answer, conflict warnings. Never prints the token. |
 | `csu-ai logout` | Removes the account from the MSAL cache. |
 | `csu-ai config [--init]` | Shows effective configuration; `--init` writes `config.toml`. |
+| `csu-ai desktop [--out PATH]` | Writes the Claude Desktop profile and prints the import steps. |
+| `csu-ai prepare-uninstall` | Runs `off`; exit 0 even when already off. For uninstallers. |
 | `csu-ai statusline` | Internal. Claude Code status line. |
+
+`--json` before the command (`csu-ai --json status`) prints one JSON object
+on stdout (NDJSON events for `login`), with everything else on stderr. The
+desktop app uses only this. The shapes and error codes are in
+[docs/cli-json-contract.md](docs/cli-json-contract.md); change that file
+first. `token` and `statusline` do not take `--json`.
 
 ## Configuration
 
@@ -75,10 +171,22 @@ File: `config.toml` in the csu-ai config directory, created by `csu-ai config --
 | Windows | `%APPDATA%\csu-ai` |
 | Linux | `$XDG_CONFIG_HOME/csu-ai` or `~/.config/csu-ai` |
 
-`CSU_AI_CONFIG_DIR` overrides the directory. Every key can be overridden by
-`CSU_AI_<KEY>` (lists are space separated). The same directory holds
+`CSU_AI_CONFIG_DIR` overrides the directory. The same directory holds
 `state.json` (what `on` changed), `balance_cache.json`, and, only in plaintext
 mode, `msal_cache.bin`.
+
+Settings come from three layers, lowest first:
+
+1. `defaults.toml`, baked into release builds (next to the frozen executable
+   or in its `_internal/` folder), or the file named by `CSU_AI_DEFAULTS_FILE`.
+   Dev checkouts have none.
+2. `config.toml`. A value that still holds a `REPLACE` placeholder, or is an
+   empty string, counts as unset, so an old template cannot hide the release
+   defaults. With a defaults file present, `config --init` writes every line
+   commented out.
+3. `CSU_AI_<KEY>` environment variables (lists are space separated).
+
+`csu-ai --json config` reports which layer set each key.
 
 | Key | Meaning | Shipped value |
 |---|---|---|
@@ -90,8 +198,9 @@ mode, `msal_cache.bin`.
 | `budget_url` | Optional full URL if balance is not at `<gateway_url>/me/budget` | empty |
 | `haiku_model` | Becomes `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Must be a name the gateway accepts. | `claude-haiku-5-5` |
 | `allow_plaintext_cache` | Keep the sign-in in a `0600` file instead of the OS store | `false` |
+| `desktop_bearer_token_type` | Token Claude Desktop sends to the gateway: `access_token` or `id_token` | `access_token` |
 
-All "REPLACE" values must be set before `login` or `on` will run.
+All "REPLACE" values must be set before `login`, `on` or `desktop` will run.
 
 ### Expected `/me/budget` response
 
@@ -112,15 +221,18 @@ state. `on` and `csu-ai status` also ask `GET /v1/models` for the gateway's
 current Haiku and pin `ANTHROPIC_DEFAULT_HAIKU_MODEL` to it; if that fails, the
 configured `haiku_model` is used. `token` and `statusline` never call it.
 
-To change the shape, edit `_parse_balance` in `gateway.py`.
+To change the shape, edit `_parse_budget` in `gateway.py`.
 
 ## Credential storage
 
 Default is the OS store through `msal-extensions`: macOS Keychain (service
-`csu-ai`), Windows DPAPI, Linux libsecret. If the Linux store is unavailable
-(no `gi` module, no keyring daemon), commands fail with a message instead of
-falling back. `csu-ai login --allow-plaintext-cache` is the explicit opt-in; it
-writes `allow_plaintext_cache = true` to `config.toml` so `token` (which gets no
+`csu-ai`), Windows DPAPI, Linux Secret Service. On Linux, libsecret through
+PyGObject (`gi`) is used when installed; otherwise (frozen builds, minimal
+systems) the pure-Python `secretstorage` package talks to the same Secret
+Service with the same schema name and attributes. If no keyring is running,
+commands fail with a message instead of falling back.
+`csu-ai login --allow-plaintext-cache` is the explicit opt-in; it writes
+`allow_plaintext_cache = true` to `config.toml` so `token` (which gets no
 flags from Claude Code) uses the same store.
 
 ## What `on` changes
@@ -132,12 +244,88 @@ flags from Claude Code) uses the same store.
 | `env.ANTHROPIC_DEFAULT_HAIKU_MODEL` | `haiku_model` |
 | `statusLine` | `{"type": "command", "command": "<csu-ai> statusline"}` |
 
+- The helper path is `CSU_AI_HELPER_PATH` when set (the desktop app passes its
+  bundled sidecar), else the frozen executable, else the installed `csu-ai`.
+  `on` refuses (`transient_path`) a path under `/Volumes/`, an AppImage mount
+  (`/tmp/.mount_*`), a macOS App Translocation copy (`…/AppTranslocation/…`),
+  a PyInstaller `_MEI*` folder or the OS temp folder.
+- The helper path is quoted for the shell that runs it (`'…'` for sh, `"…"` for
+  cmd), so paths with spaces such as `/Applications/CSU AI.app/…` work. `off`,
+  `status` and a repointing `on` also recognise the command when another tool
+  re-quoted it equivalently.
 - URL and credential are always written together.
 - A timestamped backup (`settings.json.csu-ai-backup-<time>`) is made before every write, and writes are atomic. A symlinked `settings.json` stays a symlink.
-- `state.json` records, per key, the value `on` wrote and the prior value (or that there was none). `off` restores exactly that. A key whose value no longer equals what `on` wrote is left alone with a message. `env` and the file itself are removed only if `on` created them and they are empty again.
-- Running `on` twice keeps the original prior values.
+- `state.json` records, per key, the value `on` wrote and the prior value (or that there was none), plus the helper path. `off` restores exactly that. A key whose value no longer equals what `on` wrote is left alone with a message. `env` and the file itself are removed only if `on` created them and they are empty again.
+- Running `on` again keeps the original prior values. This is how the app repoints the helper after it moves: `off` still restores the pre-CSU settings.
 - Invalid JSON, or a non-object, is refused and nothing is written.
-- `on` and `status` warn when something outranks the helper: `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` (shell or settings `env`), a cloud-provider switch, or project `.claude/settings*.json` in the current folder that sets `apiKeyHelper` or `ANTHROPIC_BASE_URL`. The warning names the variable, never its value.
+- `on` and `status` warn when something outranks the helper: `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` (shell or settings `env`), a cloud-provider switch, or project `.claude/settings*.json` in the current folder that sets `apiKeyHelper` or `ANTHROPIC_BASE_URL`. With `--json` the current folder is not checked. The warning names the variable, never its value.
+
+## Claude Desktop
+
+Claude Desktop does not run `apiKeyHelper`. It signs in to the gateway itself
+once a gateway profile is imported. `csu-ai desktop` builds that profile from
+the configuration and writes it to `csu-ai-gateway-profile.json` in Downloads
+(or home):
+
+```json
+{
+  "deploymentDisplayName": "CSU AI Gateway",
+  "inferenceProvider": "gateway",
+  "inferenceGatewayBaseUrl": "https://gateway.example.edu",
+  "inferenceCredentialKind": "interactive",
+  "inferenceGatewayOidc": {
+    "clientId": "<client_id>",
+    "issuer": "https://login.microsoftonline.com/<tenant_id>/v2.0",
+    "bearerTokenType": "access_token",
+    "scopes": "api://<gateway API application ID>/access_as_user"
+  }
+}
+```
+
+The gateway URL is written without `/v1` (Desktop adds `/v1/messages`). With
+`desktop_bearer_token_type = "id_token"`, `offline_access` is added to the
+scopes, because Desktop does not add it for explicit scopes. The file holds
+public configuration only.
+
+Import steps (from Anthropic's
+[in-app configuration](https://claude.com/docs/third-party/claude-desktop/in-app-configuration#set-up-a-device-without-mdm)
+and [gateway SSO](https://claude.com/docs/third-party/claude-desktop/gateway#set-up-single-sign-on)
+pages, read 2026-11-28): turn on Developer mode (macOS: Help > Troubleshooting
+> Enable Developer Mode; Windows and Linux: the ☰ menu on the sign-in screen),
+choose Developer > Configure Third-Party Inference…, then Import
+configuration…, Apply Changes and Relaunch now. Desktop then opens the CSU
+sign-in in the browser.
+
+Entra setup for Desktop: the app registration must be a public client
+("Mobile and desktop applications") with the redirect
+`http://127.0.0.1/callback` (not `localhost`). The CLI's MSAL browser flow
+uses the separate `http://localhost` redirect.
+
+To confirm in the pilot: that Desktop accepts a hand-written profile (the docs
+describe importing a file made by Export > JSON config), the exact shape of
+`inferenceGatewayOidc` in that export (object or JSON string), and how a
+student switches back to the personal account (Anthropic's pages do not say).
+
+## Packaging the desktop sidecar
+
+The desktop app bundles a frozen `csu-ai` (PyInstaller `--onedir`, console):
+
+```bash
+python3 packaging/pyinstaller/build_sidecar.py [--defaults defaults.toml]
+```
+
+It builds in its own venv (`build/sidecar-venv`, Python 3.13 via uv; the
+project `.venv` is not touched), copies the bundle to
+`desktop/src-tauri/resources/csu-ai-cli/` (git-ignored), and smoke-tests it
+(`--help`, `--json config`, `--json status`, `token` timing).
+`--defaults` bakes a `defaults.toml` with CSU's real values into the bundle;
+see `packaging/pyinstaller/defaults.example.toml`.
+
+Signing: on macOS, set `APPLE_SIGNING_IDENTITY` and the script signs every
+nested Mach-O file deepest first, then the executable, with the hardened
+runtime and `packaging/pyinstaller/entitlements.plist`. On Windows,
+`WINDOWS_SIGN_COMMAND` (with a `{file}` placeholder) runs per `.exe`/`.dll`/
+`.pyd`. Neither path has been tested with a real certificate yet.
 
 ## Run the tests
 
@@ -173,6 +361,13 @@ measured. To repeat: put a valid token in the cache, then
 `test_hot_path_runs_fast_in_a_fresh_process` runs the same thing in a fresh
 interpreter and prints the time (`pytest -s`).
 
+Frozen sidecar, measured 2026-11-28 on macOS arm64 by `build_sidecar.py`
+(Python 3.13, PyInstaller 6.22, plaintext cache, median of 5): **about 0.10 s**
+with a cached token. Without a cache, `token` exits 1 after about 0.5 s,
+most of it a network round trip in which MSAL asks Entra for the tenant's
+metadata (with the smoke test's fake tenant that lookup fails, so the message
+is the `not_configured` tenant one rather than "Not signed in").
+
 ## Verified against Anthropic's docs (2026-11-20)
 
 | Question | Answer | Source |
@@ -187,38 +382,13 @@ interpreter and prints the time (`pytest -s`).
 | Settings precedence | Managed > command line `--settings` > project local > shared project > user (`~/.claude/settings.json`). `env` values in settings replace the shell's in most sessions. `CLAUDE_CONFIG_DIR` moves the user directory. | [settings#settings-precedence](https://code.claude.com/docs/en/settings#settings-precedence), [env-vars](https://code.claude.com/docs/en/env-vars) |
 | Credential precedence | `ANTHROPIC_AUTH_TOKEN` > `ANTHROPIC_API_KEY` > `apiKeyHelper` > `CLAUDE_CODE_OAUTH_TOKEN` > ... > saved claude.ai login. | [authentication#authentication-precedence](https://code.claude.com/docs/en/authentication#authentication-precedence) |
 
-## Claude Desktop pilot
+## Next milestone
 
-Use the in-app configuration editor to set up Gateway with Interactive
-sign-in, then export the profile as JSON. Use the gateway URL without
-`/v1`, the CSU SSO client ID, the CSU Entra issuer, and the gateway API
-scope. For the access-token pilot, set `bearerTokenType` to `access_token`
-and verify that the gateway accepts the resulting audience. Register the
-Desktop browser redirect `http://127.0.0.1/callback` in Entra. The CLI's
-MSAL browser flow uses the separate `http://localhost` redirect.
-
-The exported profile should include these settings with the pilot values.
-
-```json
-{
-  "deploymentDisplayName": "CSU AI Gateway",
-  "inferenceProvider": "gateway",
-  "inferenceGatewayBaseUrl": "https://gateway.example.edu",
-  "inferenceCredentialKind": "interactive",
-  "inferenceGatewayOidc": {
-    "clientId": "<CSU SSO client ID>",
-    "issuer": "https://login.microsoftonline.com/<CSU tenant ID>/v2.0",
-    "bearerTokenType": "access_token",
-    "scopes": "api://<gateway API application ID>/access_as_user"
-  }
-}
-```
-
-Give the profile the display name `CSU AI Gateway` and leave the deployment
-mode chooser available so students can return to their personal account.
-The file contains public configuration only. Sign-in and profile import
-take place in Claude Desktop. See [Anthropic's gateway SSO setup](https://claude.com/docs/third-party/claude-desktop/gateway#set-up-single-sign-on)
-and [JSON import instructions](https://claude.com/docs/third-party/claude-desktop/in-app-configuration#set-up-a-device-without-mdm).
+Run the pilot with the real CSU gateway URL, Entra client ID, tenant ID and
+API scope baked into `defaults.toml`: import the `csu-ai desktop` profile in
+Claude Desktop and confirm sign-in, billing and switching back to a personal
+account. Then add the release workflow that builds and signs the desktop app
+for macOS, Windows and Linux and publishes it to GitHub Releases.
 
 ## Release testing
 
@@ -233,85 +403,3 @@ unmanaged device on each OS and a real CSU student account off campus.
 - Confirm streaming and token refresh in each CSU client. Verify that CSU
   requests debit the right allocation and personal requests do not.
 - Confirm that the VS Code extension picks up the CLI configuration.
-
----
-
-# Student guide (draft)
-
-> Draft for review. Placeholders in `<angle brackets>`. Test it on a student who
-> has not seen it before it ships.
-
-## Using Claude Code with your CSU AI budget
-
-Your class gets a dollar budget for Claude. This page connects Claude Code (in a
-terminal or in VS Code) to it, and shows how to go back to your own Claude
-account. Your personal subscription is never touched.
-
-### 1. Install
-
-1. [Install uv](https://docs.astral.sh/uv/getting-started/installation/).
-2. In a terminal: `uv tool install <CSU download location of csu-ai>`
-3. Check it: `csu-ai --help`
-
-*VS Code extension:* after `csu-ai on`, add `"claudeCode.disableLoginPrompt": true`
-to your VS Code settings so the extension does not ask for an Anthropic sign-in.
-Confirm the panel works with CSU sign-in during release testing.
-
-*Claude Desktop:* Use the [Desktop profile import](#claude-desktop-pilot) and
-sign in with your CSU account.
-
-### 2. Sign in
-
-```
-csu-ai login
-```
-
-A browser opens. Sign in with your CSU account. No browser on this machine?
-`csu-ai login --device-code`. Then:
-
-```
-csu-ai on
-```
-
-Restart any open Claude Code sessions.
-
-### 3. How to tell CSU from personal
-
-- **CSU is active:** the bottom of Claude Code shows a green
-  `CSU AI GATEWAY · $12.40 left`. In VS Code the same line may not appear; run
-  `csu-ai status` instead.
-- **Personal is active:** no CSU line, and `csu-ai status` says "Personal".
-- In Claude Code, `/status` shows the base URL and credential source.
-
-Only work done while CSU is active counts toward your class budget.
-
-### 4. How to switch
-
-- To your personal Claude account: `csu-ai off`, then restart Claude Code.
-- Back to CSU: `csu-ai on`.
-
-Do not use `/login` to switch: while CSU is on it has no effect. `csu-ai off`
-puts your settings back exactly as they were.
-
-### 5. Where to see your balance
-
-The status line, `csu-ai status`, or your usage page at <portal URL>.
-
-### 6. What does not work on the CSU gateway
-
-Remote Control, cloud sessions, voice dictation, claude.ai connectors, and plan
-usage bars are not available. Some web or server-side tools may not work either
-(to be confirmed).
-
-Claude Code still sends some background traffic outside the gateway to Anthropic
-and other services (version checks, telemetry, release notes). Confirm the
-pilot's background traffic settings before publishing the student guide.
-
-If you also have `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set in your
-shell, remove it first (`unset ANTHROPIC_API_KEY`); it would be sent instead of
-your CSU sign-in. `csu-ai status` warns if it finds one.
-
-### 7. Who to ask
-
-<CS support contact / course instructor / office hours>.
-Include the output of `csu-ai status` (it never contains your token).

@@ -23,12 +23,18 @@ import json
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from csu_ai.config import Config, msal_cache_file
-from csu_ai.errors import CsuAiError
+from csu_ai.errors import (
+    KEYCHAIN_UNAVAILABLE,
+    LOGIN_FAILED,
+    NOT_CONFIGURED,
+    NOT_SIGNED_IN,
+    CsuAiError,
+)
 
 # A token must be good for at least this long, so it outlives Claude Code's
 # default five-minute cache of the helper's output.
@@ -45,11 +51,36 @@ STORE_HELP = (
     "sign-in in a file readable only by you (less safe)."
 )
 NETWORK_HELP = "Could not reach Microsoft sign-in. Check your network connection."
-NOT_SIGNED_IN = "Not signed in. Run: csu-ai login"
+AUTHORITY_HELP = (
+    "Microsoft sign-in does not recognise the configured tenant_id. "
+    "Run `csu-ai config` and check tenant_id."
+)
+NOT_SIGNED_IN_HELP = "Not signed in. Run: csu-ai login"
 
 # Seconds MSAL waits on Entra. Without this a dead network would hang `csu-ai token`
 # well past the ten seconds after which Claude Code shows a slow-helper warning.
 HTTP_TIMEOUT_SECONDS = 5
+
+# How long the browser sign-in waits for the student before giving up.
+LOGIN_TIMEOUT_SECONDS = 300
+
+# Pages MSAL's local redirect listener shows in the browser after sign-in.
+# string.Template syntax; MSAL fills in $error and $error_description.
+SUCCESS_PAGE = (
+    "<!doctype html><html><head><meta charset='utf-8'><title>CSU AI</title></head>"
+    "<body style='font-family:system-ui,sans-serif;margin:3em'>"
+    "<h2>Signed in to CSU AI</h2><p>You can close this tab and return to the app.</p>"
+    "</body></html>"
+)
+ERROR_PAGE = (
+    "<!doctype html><html><head><meta charset='utf-8'><title>CSU AI</title></head>"
+    "<body style='font-family:system-ui,sans-serif;margin:3em'>"
+    "<h2>Sign-in did not finish</h2><p>$error</p><p>$error_description</p>"
+    "<p>Close this tab and try again.</p></body></html>"
+)
+
+# on_device_code(user_code, verification_uri, message)
+DeviceCodeCallback = Callable[[str, str, str], None]
 
 
 @dataclass
@@ -100,13 +131,97 @@ def open_persistence(cfg: Config):
             return KeychainPersistence(
                 location, service_name=KEYCHAIN_SERVICE, account_name=KEYCHAIN_ACCOUNT
             )
-        from msal_extensions import LibsecretPersistence
-
-        return LibsecretPersistence(
-            location, schema_name=LIBSECRET_SCHEMA, attributes={"app": "csu-ai"}
-        )
+        return _linux_persistence(location)
+    except CsuAiError:
+        raise
     except Exception as exc:  # gi missing, no keyring, unsupported platform
-        raise CsuAiError(STORE_HELP) from exc
+        raise CsuAiError(STORE_HELP, KEYCHAIN_UNAVAILABLE) from exc
+
+
+LIBSECRET_ATTRIBUTES = {"app": "csu-ai"}
+
+
+def _linux_persistence(location: str):
+    """libsecret through PyGObject when available, else pure-Python secretstorage.
+
+    Frozen builds usually lack `gi`. secretstorage talks to the same Secret
+    Service over D-Bus with the same schema name and attributes, so either one
+    finds a sign-in the other stored.
+    """
+    try:
+        import gi  # noqa: F401
+    except ImportError:
+        return SecretStoragePersistence(location)
+    from msal_extensions import LibsecretPersistence
+
+    return LibsecretPersistence(
+        location, schema_name=LIBSECRET_SCHEMA, attributes=dict(LIBSECRET_ATTRIBUTES)
+    )
+
+
+class SecretStoragePersistence:
+    """msal-extensions-style persistence on the Secret Service via `secretstorage`.
+
+    Mirrors msal_extensions.LibsecretPersistence: the secret lives in the default
+    collection; the signal file at `location` is touched after each save (for
+    time_last_modified) and never holds the secret.
+    """
+
+    is_encrypted = True
+
+    def __init__(self, signal_location: str):
+        import secretstorage  # ImportError when missing: becomes STORE_HELP
+
+        self._location = signal_location
+        # libsecret (SchemaFlags.NONE) stores the schema name as xdg:schema.
+        self._attributes = {"xdg:schema": LIBSECRET_SCHEMA, **LIBSECRET_ATTRIBUTES}
+        with self._dbus_errors():
+            connection = secretstorage.dbus_init()
+            self._collection = secretstorage.get_default_collection(connection)
+            if self._collection.is_locked():
+                self._collection.unlock()
+                if self._collection.is_locked():
+                    raise OSError("Secret Service collection is locked")
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _dbus_errors() -> Iterator[None]:
+        """D-Bus and Secret Service failures become OSError, which store_errors maps."""
+        from secretstorage.exceptions import SecretStorageException
+
+        try:
+            yield
+        except SecretStorageException as exc:
+            raise OSError(f"Secret Service error ({type(exc).__name__})") from exc
+
+    def save(self, content: str) -> None:
+        with self._dbus_errors():
+            self._collection.create_item(
+                "csu-ai sign-in", self._attributes, content.encode("utf-8"), replace=True
+            )
+        Path(self._location).touch()
+
+    def load(self) -> str:
+        from msal_extensions.persistence import PersistenceNotFound
+
+        with self._dbus_errors():
+            items = list(self._collection.search_items(self._attributes))
+            if not items:
+                raise PersistenceNotFound(
+                    message="Keyring persistence not initialized. Call save() first."
+                )
+            return items[0].get_secret().decode("utf-8")
+
+    def time_last_modified(self) -> float:
+        from msal_extensions.persistence import PersistenceNotFound
+
+        try:
+            return os.path.getmtime(self._location)
+        except OSError as exc:
+            raise PersistenceNotFound(location=self._location) from exc
+
+    def get_location(self) -> str:
+        return self._location
 
 
 def _is_network_error(exc: BaseException) -> bool:
@@ -129,9 +244,12 @@ def store_errors() -> Iterator[None]:
         raise
     except Exception as exc:
         if _is_network_error(exc):
-            raise CsuAiError(NETWORK_HELP) from exc
+            raise CsuAiError(NETWORK_HELP, LOGIN_FAILED) from exc
+        if isinstance(exc, ValueError) and "authority" in str(exc).lower():
+            # MSAL's tenant discovery answered, but not for this tenant_id.
+            raise CsuAiError(AUTHORITY_HELP, NOT_CONFIGURED) from exc
         if isinstance(exc, OSError):
-            raise CsuAiError(STORE_HELP) from exc
+            raise CsuAiError(STORE_HELP, KEYCHAIN_UNAVAILABLE) from exc
         raise
 
 
@@ -145,7 +263,7 @@ def _load_cache_dict(cfg: Config) -> dict:
     except PersistenceNotFound:
         return {}
     except Exception as exc:  # PersistenceError, KeychainError, keyring daemon errors
-        raise CsuAiError(STORE_HELP) from exc
+        raise CsuAiError(STORE_HELP, KEYCHAIN_UNAVAILABLE) from exc
     if not text:
         return {}
     try:
@@ -290,11 +408,15 @@ def _info_from_result(result: dict, cfg: Config, now: float) -> TokenInfo:
         token = result.get("id_token")
         expires_at = _jwt_expiry(token) if token else None
         if not token or not expires_at:
-            raise CsuAiError("Entra did not return an ID token. Check the app registration.")
+            raise CsuAiError(
+                "Entra did not return an ID token. Check the app registration.", LOGIN_FAILED
+            )
         return TokenInfo(token, expires_at, username)
     token = result.get("access_token")
     if not token:
-        raise CsuAiError("Entra did not return an access token. Check scopes in the config.")
+        raise CsuAiError(
+            "Entra did not return an access token. Check scopes in the config.", LOGIN_FAILED
+        )
     expires_at = now + float(result.get("expires_in", 0))
     return TokenInfo(token, expires_at, username)
 
@@ -315,7 +437,7 @@ def get_token(cfg: Config, margin: float = HOT_PATH_MARGIN_SECONDS) -> TokenInfo
         app = _build_app(cfg)
         accounts = app.get_accounts()
         if not accounts:
-            raise CsuAiError(NOT_SIGNED_IN)
+            raise CsuAiError(NOT_SIGNED_IN_HELP, NOT_SIGNED_IN)
         # acquire_token_silent returns None on any error; the _with_error form
         # keeps the AADSTS code (Conditional Access, consent) for the message.
         result = app.acquire_token_silent_with_error(
@@ -323,31 +445,63 @@ def get_token(cfg: Config, margin: float = HOT_PATH_MARGIN_SECONDS) -> TokenInfo
         )
     if not result or "error" in result:
         detail = f" ({_error_text(result)})" if result else ""
-        raise CsuAiError(f"Sign-in expired{detail}. Run: csu-ai login")
+        raise CsuAiError(f"Sign-in expired{detail}. Run: csu-ai login", NOT_SIGNED_IN)
     return _info_from_result(result, cfg, time.time())
 
 
-def login(cfg: Config, device_code: bool = False) -> TokenInfo:
-    """Interactive sign-in. Browser (auth code + PKCE) by default, device code on request."""
+def _print_device_code(user_code: str, verification_uri: str, message: str) -> None:
+    print(message, flush=True)
+
+
+def login(
+    cfg: Config,
+    device_code: bool = False,
+    on_device_code: DeviceCodeCallback | None = None,
+) -> TokenInfo:
+    """Interactive sign-in. Browser (auth code + PKCE) by default, device code on request.
+
+    on_device_code(user_code, verification_uri, message) is called once the device
+    code is known; by default the message is printed to stdout.
+    """
     import msal
 
     cfg.require_real_values("tenant_id", "client_id")
+    notify = on_device_code or _print_device_code
     with store_errors():
         app = _build_app(cfg)
         if device_code:
             flow = app.initiate_device_flow(scopes=_request_scopes(cfg))
             if "user_code" not in flow:
-                raise CsuAiError(f"Could not start device sign-in ({_error_text(flow)}).")
-            print(flow["message"], flush=True)
+                raise CsuAiError(
+                    f"Could not start device sign-in ({_error_text(flow)}).", LOGIN_FAILED
+                )
+            notify(
+                str(flow["user_code"]),
+                str(flow.get("verification_uri", "")),
+                str(flow.get("message", "")),
+            )
             result = app.acquire_token_by_device_flow(flow)
         else:
-            result = app.acquire_token_interactive(
-                _request_scopes(cfg), prompt=msal.Prompt.SELECT_ACCOUNT
-            )
+            try:
+                result = app.acquire_token_interactive(
+                    _request_scopes(cfg),
+                    prompt=msal.Prompt.SELECT_ACCOUNT,
+                    timeout=LOGIN_TIMEOUT_SECONDS,
+                    success_template=SUCCESS_PAGE,
+                    error_template=ERROR_PAGE,
+                )
+            except RuntimeError as exc:
+                # msal.oauth2cli.oauth2.BrowserInteractionTimeoutError subclasses it.
+                if "time" not in str(exc).lower():
+                    raise
+                raise CsuAiError(
+                    f"Sign-in timed out after {LOGIN_TIMEOUT_SECONDS // 60} minutes. Try again.",
+                    LOGIN_FAILED,
+                ) from exc
         if result and "error" not in result:
             _keep_only_signed_in_account(app, result)
     if not result or "error" in result:
-        raise CsuAiError(f"Sign-in failed ({_error_text(result or {})}).")
+        raise CsuAiError(f"Sign-in failed ({_error_text(result or {})}).", LOGIN_FAILED)
     return _info_from_result(result, cfg, time.time())
 
 

@@ -12,3 +12,4 @@ config.toml
 msal_cache.bin*
 state.json
 balance_cache.json
+desktop/src-tauri/resources/csu-ai-cli/
