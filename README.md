@@ -10,6 +10,14 @@ The Python package is ready for local development with Python 3.11 or later.
 The tests mock MSAL and gateway calls. Live sign-in, billing, and switching
 are still pilot acceptance tests.
 
+## Next milestone
+
+Test a Claude Desktop export with the real CSU gateway URL, Entra client ID,
+tenant ID, and API scope. Then add a `csu-ai desktop` command that saves the
+tested profile and shows the import steps. Use Desktop's built-in account
+switching so students can return to personal Pro from the same installation.
+Package downloads for macOS, Windows, and Linux after device testing.
+
 - [Developer guide](#developer-guide)
 - [Claude Desktop pilot](#claude-desktop-pilot)
 - [Release testing](#release-testing)
