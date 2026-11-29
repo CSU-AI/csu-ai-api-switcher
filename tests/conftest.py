@@ -25,6 +25,10 @@ class FakeDesktop:
         self.launches = launches
         self.calls: list[str] = []
         self.on_quit = None  # optional callback, e.g. Desktop rewriting its files
+        self.app_version = None
+
+    def version(self):
+        return self.app_version
 
     def installed(self):
         return self.is_installed

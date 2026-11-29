@@ -62,6 +62,7 @@ def test_status_signed_out(configured, monkeypatch):
     assert data["helper_path"] is None
     assert data["claude_desktop"] == {
         "installed": True,
+        "version": None,
         "running": False,
         "mode": "pro",
         "our_profile_applied": False,

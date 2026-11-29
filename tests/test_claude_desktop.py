@@ -337,11 +337,13 @@ def test_status_modes(paths):
     assert cd.status().mode == "gateway"
 
 
-def test_status_reports_running_and_installed(paths, fake_desktop):
+def test_status_reports_running_installed_and_version(paths, fake_desktop):
     fake_desktop.is_running = True
     fake_desktop.is_installed = None
+    fake_desktop.app_version = "7.37095.0"
     s = cd.status()
     assert s.running is True and s.installed is None
+    assert s.to_dict()["version"] == "7.37095.0"
     paths.normal_dir.mkdir(parents=True)
     assert cd.status().installed is True  # the data dir counts
 
@@ -646,3 +648,23 @@ def test_linux_detection_main_process_only():
         ]
     )
     assert [pid for pid, _ in cd.linux_main_pids(ps)] == [21, 24]
+
+
+def test_windows_version_from_squirrel_folders(tmp_path):
+    for name in ("app-1.9.0", "app-1.10.2", "app-x", "packages", "app-1.10.10"):
+        (tmp_path / name).mkdir()
+    assert cd.newest_app_version(tmp_path) == "1.10.10"
+    assert cd.newest_app_version(tmp_path / "missing") is None
+
+
+def test_mac_version_reads_info_plist(monkeypatch, tmp_path):
+    import plistlib
+
+    app = tmp_path / "Apps" / "Claude.app"
+    plist = app / "Contents" / "Info.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "9.1.0"}))
+    monkeypatch.setattr(cd, "mac_app_candidates", lambda: [tmp_path / "missing.app", app])
+    assert cd.MacDesktopProcess().version() == "9.1.0"
+    monkeypatch.setattr(cd, "mac_app_candidates", lambda: [tmp_path / "missing.app"])
+    assert cd.MacDesktopProcess().version() is None

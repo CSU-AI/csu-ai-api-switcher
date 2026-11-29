@@ -61,6 +61,7 @@ or it did not quit in time; nothing was written), `desktop_not_installed`,
   "helper_path": "/Applications/CSU AI.app/.../csu-ai" | null,
   "claude_desktop": {
     "installed": true | false | null,
+    "version": "1.2.3" | null,
     "running": true | false | null,
     "mode": "pro" | "gateway" | "other" | "unknown",
     "our_profile_applied": true | false,
@@ -70,6 +71,11 @@ or it did not quit in time; nothing was written), `desktop_not_installed`,
 }}
 ```
 
+`claude_desktop.version` is the installed Claude Desktop version, best effort
+(macOS `CFBundleShortVersionString` of Claude.app; Windows the newest
+`%LOCALAPPDATA%\AnthropicClaude\app-<version>` folder; null elsewhere or when
+unknown). It is shown only; nothing is enforced. Students must run the latest
+Claude Desktop.
 `claude_desktop` never makes `status` fail: read errors give `mode: "unknown"`
 with a `message`. See "Claude Desktop switch" below for how `mode` is decided.
 
@@ -193,7 +199,8 @@ remains. The profile holds public configuration only. (The unreleased bare
 Config keys used: `gateway_url` (base URL without `/v1`), `client_id`,
 `tenant_id` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`),
 `scopes` (joined with spaces), `desktop_bearer_token_type`
-(default `access_token`), `desktop_credential_kind`, and the banner keys
+(default `access_token`), `desktop_credential_kind` (default `external-idp`;
+`interactive` still accepted), and the banner keys
 below. `desktop_installed` is a best-effort check for the Claude Desktop app
 on this OS; null when unknown.
 
@@ -215,7 +222,7 @@ The `claude_desktop` object from `status`, plus where the files are:
 
 ```json
 {"ok": true, "data": {
-  "installed": true, "running": false, "mode": "pro", "our_profile_applied": false,
+  "installed": true, "version": "1.2.3", "running": false, "mode": "pro", "our_profile_applied": false,
   "message": null,
   "config_dir": "/Users/x/Library/Application Support",
   "profile_id": "c5a1d5e0-6a7e-4c3b-9f1e-0c5a1ca7e9a1"

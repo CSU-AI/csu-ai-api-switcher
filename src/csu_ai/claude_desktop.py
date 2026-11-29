@@ -416,6 +416,26 @@ def linux_main_pids(ps_output: str) -> list[tuple[int, str]]:
     return found
 
 
+def newest_app_version(folder: Path) -> str | None:
+    """Highest `app-1.2.3` folder name in a Squirrel install, as "1.2.3"."""
+    best: tuple[tuple[int, ...], str] | None = None
+    try:
+        names = [p.name for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith("app-"):
+            continue
+        version = name[4:]
+        parts = version.split(".")
+        if not all(part.isdigit() for part in parts):
+            continue
+        key = tuple(int(part) for part in parts)
+        if best is None or key > best[0]:
+            best = (key, version)
+    return best[1] if best else None
+
+
 class DesktopProcess:
     """Detect, quit and launch Claude Desktop. Tests replace this with a fake."""
 
@@ -423,6 +443,10 @@ class DesktopProcess:
         from csu_ai.desktop import desktop_installed
 
         return desktop_installed()
+
+    def version(self) -> str | None:
+        """Installed Claude Desktop version, best effort. None when unknown."""
+        return None
 
     def running(self) -> bool | None:
         pids = self._pids()
@@ -442,7 +466,24 @@ class DesktopProcess:
         return False
 
 
+def mac_app_candidates() -> list[Path]:
+    return [Path("/Applications/Claude.app"), Path.home() / "Applications" / "Claude.app"]
+
+
 class MacDesktopProcess(DesktopProcess):
+    def version(self) -> str | None:
+        import plistlib
+
+        for app in mac_app_candidates():
+            try:
+                with (app / "Contents" / "Info.plist").open("rb") as handle:
+                    value = plistlib.load(handle).get("CFBundleShortVersionString")
+            except (OSError, ValueError):
+                continue
+            if isinstance(value, str) and value:
+                return value
+        return None
+
     def _pids(self) -> list[int] | None:
         out = _run(["ps", "-axo", "pid=,comm="])
         return mac_main_pids(out.stdout) if out and out.returncode == 0 else None
@@ -483,6 +524,13 @@ class WindowsDesktopProcess(DesktopProcess):
         if found:
             self._last_paths = [p for _, p in found]
         return [pid for pid, _ in found]
+
+    def version(self) -> str | None:
+        """Squirrel installs keep one `app-<version>` folder per version."""
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            return None
+        return newest_app_version(Path(local) / "AnthropicClaude")
 
     def installed(self) -> bool | None:
         local = os.environ.get("LOCALAPPDATA")
@@ -640,10 +688,12 @@ class DesktopStatus:
     our_profile_applied: bool
     message: str | None = None
     config_dir: Path | None = None
+    version: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "installed": self.installed,
+            "version": self.version,
             "running": self.running,
             "mode": self.mode,
             "our_profile_applied": self.our_profile_applied,
@@ -687,6 +737,10 @@ def status() -> DesktopStatus:
         running = None
     installed = _installed(proc, paths)
     try:
+        version = proc.version()
+    except Exception:
+        version = None
+    try:
         mode, applied = _mode(load_files(paths))
         message = None
     except CsuAiError as exc:
@@ -694,7 +748,7 @@ def status() -> DesktopStatus:
     except Exception as exc:
         mode, applied = MODE_UNKNOWN, False
         message = f"Could not read Claude Desktop's files ({type(exc).__name__})."
-    return DesktopStatus(installed, running, mode, applied, message, paths.base)
+    return DesktopStatus(installed, running, mode, applied, message, paths.base, version)
 
 
 # --------------------------------------------------------------------------

@@ -31,8 +31,9 @@ DOCS_URL = (
     "#set-up-a-device-without-mdm"
 )
 BEARER_TOKEN_TYPES = ("access_token", "id_token")
-# "interactive" + inferenceGatewayOidc is deprecated but still read as
-# "external-idp", and older Desktop releases only understand "interactive".
+# "external-idp" is the current kind (students must run the latest Claude
+# Desktop). "interactive" + inferenceGatewayOidc is deprecated: Desktop still
+# reads it as "external-idp" but shows a warning.
 CREDENTIAL_KINDS = ("interactive", "external-idp")
 
 STEPS = [

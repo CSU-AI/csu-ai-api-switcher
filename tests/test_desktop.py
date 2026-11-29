@@ -35,7 +35,7 @@ def test_profile_shape(cfg):
         "deploymentDisplayName": "CSU AI Gateway",
         "inferenceProvider": "gateway",
         "inferenceGatewayBaseUrl": "https://gateway.example.edu",
-        "inferenceCredentialKind": "interactive",
+        "inferenceCredentialKind": "external-idp",
         "inferenceGatewayOidc": {
             "clientId": CLIENT,
             "issuer": f"https://login.microsoftonline.com/{TENANT}/v2.0",
@@ -237,9 +237,9 @@ def test_cli_desktop_refuses_placeholders_and_writes_nothing(home, capsys):
     assert os.listdir(home) == []
 
 
-def test_credential_kind_can_be_external_idp(cfg):
-    cfg.desktop_credential_kind = "external-idp"
-    assert desktop.build_profile(cfg)["inferenceCredentialKind"] == "external-idp"
+def test_credential_kind_can_still_be_interactive(cfg):
+    cfg.desktop_credential_kind = "interactive"
+    assert desktop.build_profile(cfg)["inferenceCredentialKind"] == "interactive"
 
 
 def test_bad_credential_kind_is_refused(cfg):
