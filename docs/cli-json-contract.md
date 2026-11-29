@@ -250,7 +250,9 @@ Claude Pro (Anthropic sign-in).
   `desktop_running` and nothing is written. With `--restart` the CLI quits it
   gracefully (macOS: AppleScript `quit` to bundle id
   `com.anthropic.claudefordesktop`, falling back to SIGTERM to the main
-  process; Windows: `taskkill /IM claude.exe`, then `/F` after the timeout;
+  process; Windows: `taskkill /PID` for `claude.exe` processes whose path is a Claude
+  Desktop install (never the Claude Code CLI's `claude.exe`), then `/F /T` after
+  the timeout;
   Linux: SIGTERM), waits up to 20 s, writes, and relaunches it. If it does not
   exit in time the command fails with `desktop_running` and nothing is
   written. Desktop is relaunched only if it was running before.

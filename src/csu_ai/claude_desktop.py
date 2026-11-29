@@ -848,7 +848,9 @@ def turn_on(profile: dict[str, Any], restart: bool = False) -> DesktopSwitchResu
         backup = None
         if new:
             backup = make_backup(paths, files, list(new))
-            state = load_state()
+            # Reuse the recorded originals only while our profile is still the
+            # applied one; otherwise (switched away inside Desktop) they are stale.
+            state = load_state() if _mode(files) == (MODE_GATEWAY, True) else None
             apply_changes(files, new)
             _save_state(_state_after_on(state, files, new, backup, paths))
     return DesktopSwitchResult(

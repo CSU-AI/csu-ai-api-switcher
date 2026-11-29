@@ -240,6 +240,21 @@ def test_banner_only_in_our_profile(configured, paths):
     assert read(paths.file(cd.PROFILE))["banner"]["enabled"] is True
 
 
+def test_on_after_switching_away_in_desktop_does_not_restore_stale_files(configured, paths):
+    seed_like_real(paths)
+    api.desktop_on()
+    # The student picks Claude Pro inside Desktop, which rewrites its config.
+    normal = read(paths.file(cd.NORMAL))
+    normal["deploymentMode"] = "1p"
+    normal["preferences"]["changedInBetween"] = True
+    desktop_write(paths.file(cd.NORMAL), normal)
+    api.desktop_on()
+    api.desktop_off()
+    normal = read(paths.file(cd.NORMAL))
+    assert normal["deploymentMode"] == "1p"
+    assert normal["preferences"]["changedInBetween"] is True
+
+
 def test_on_twice_is_a_no_op_and_keeps_previous_applied_id(configured, paths):
     seed_like_real(paths)
     api.desktop_on()

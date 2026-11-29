@@ -386,8 +386,12 @@ uses the separate `http://localhost` redirect.
 
 To confirm in the pilot: that Desktop picks up a profile written straight into
 its configuration library (no Import) and keeps the CSU sign-in across
-Pro → CSU → Pro → CSU, that the banner shows only in gateway mode, and the
-Windows and Linux process names and install paths used by `--restart`.
+Pro → CSU → Pro → CSU, that the banner shows only in gateway mode, which of
+the two `claude_desktop_config.json` files decides the launch mode (they can
+disagree; `status` trusts `Claude/`), whether a signed macOS build gets an
+Automation prompt for the AppleScript `quit` (else it falls back to SIGTERM),
+whether MDM-managed configuration overrides the switch, and the Windows and
+Linux process names and install paths used by `--restart`.
 
 ## Packaging the desktop sidecar
 
