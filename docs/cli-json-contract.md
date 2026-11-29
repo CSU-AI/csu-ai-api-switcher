@@ -60,7 +60,11 @@ AppImage mount, temp dir), `settings_conflict`, `login_cancelled`,
 ```
 
 `gateway` is null when not signed in. `state` maps from the existing
-`gateway.py` status mapping; add values only by editing this file.
+`gateway.py` status mapping; add values only by editing this file. When
+`gateway_url` is still a placeholder, `gateway` is
+`{"configured": false, "state": "error", "message": "...", "balance_text": null}`.
+`helper_path` is the path `on` was given (`CSU_AI_HELPER_PATH`), byte for
+byte, and null unless mode is `csu`.
 
 ### `csu-ai --json on` / `csu-ai --json off`
 
@@ -76,6 +80,9 @@ AppImage mount, temp dir), `settings_conflict`, `login_cancelled`,
 ```
 
 `on` fails with `transient_path` when the helper path is temporary.
+`changed` is true only when `settings.json` actually changed, so re-running
+`on` with the same helper path gives `changed: false` and
+`restart_needed: false`.
 
 ### `csu-ai --json login [--device-code]`
 
@@ -100,8 +107,13 @@ NDJSON on stdout, one event per line:
 ### `csu-ai --json config`
 
 ```json
-{"ok": true, "data": {"config_dir": "...", "values": {"gateway_url": "...", "tenant_id": "...", "client_id": "...", "scopes": ["..."]}, "placeholders": ["gateway_url"], "sources": {"gateway_url": "defaults" | "config.toml" | "env"}}}
+{"ok": true, "data": {"config_dir": "...", "values": {"gateway_url": "...", "tenant_id": "...", "client_id": "...", "scopes": ["..."]}, "placeholders": ["gateway_url"], "sources": {"gateway_url": "builtin" | "defaults" | "config.toml" | "env"}}}
 ```
+
+`values` and `sources` have one entry per config key (including
+`desktop_bearer_token_type`). `builtin` means no layer set the key and the
+compiled-in default is used. A `config.toml` value that still holds a
+`REPLACE` placeholder, or is an empty string, counts as unset there.
 
 ### `csu-ai --json prepare-uninstall`
 
