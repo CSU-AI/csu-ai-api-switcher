@@ -758,7 +758,10 @@ def _meta_on(f: JsonFile) -> bytes | None:
 
 
 def _profile_on(f: JsonFile, profile: dict[str, Any]) -> bytes | None:
-    data = dict(f.data)
+    """Our keys always come fresh from build_profile; keys Desktop or the student added stay."""
+    from csu_ai.desktop import OWNED_KEYS
+
+    data = {k: v for k, v in f.data.items() if k not in OWNED_KEYS or k in profile}
     data.update(profile)
     return None if f.exists and data == f.data else serialize(f, data)
 

@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from csu_ai.config import PLACEHOLDER_MARK, Config
 from csu_ai.errors import NOT_CONFIGURED, CsuAiError
@@ -43,6 +45,65 @@ STEPS = [
     "When Claude Desktop reopens it sends you to the CSU sign-in page in your browser. "
     "Sign in with your CSU account.",
 ]
+
+
+# Every key build_profile can write. The switch replaces these in our saved
+# profile (dropping ones no longer produced) and leaves any other key alone.
+OWNED_KEYS = (
+    "deploymentDisplayName",
+    "deploymentDisplaySubtitle",
+    "inferenceProvider",
+    "inferenceGatewayBaseUrl",
+    "inferenceCredentialKind",
+    "inferenceGatewayOidc",
+    "banner",
+)
+BANNER_TEXT_COLOR = "#FFFFFF"
+HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _bad(key: str, why: str) -> CsuAiError:
+    return CsuAiError(f"{key} {why}. Fix it in the config file (`csu-ai config`).", NOT_CONFIGURED)
+
+
+def _one_line(key: str, value: str, max_len: int) -> str:
+    text = value.strip()
+    if "\n" in text or "\r" in text:
+        raise _bad(key, "must be one line")
+    if not 1 <= len(text) <= max_len:
+        raise _bad(key, f"must be 1 to {max_len} characters")
+    return text
+
+
+def _https_link(key: str, value: str) -> str:
+    link = value.strip()
+    try:
+        parts = urlsplit(link)
+    except ValueError as exc:
+        raise _bad(key, "is not a valid URL") from exc
+    if parts.scheme != "https" or not parts.hostname:
+        raise _bad(key, "must be an https:// URL")
+    if parts.username is not None or parts.password is not None:
+        raise _bad(key, "must not contain a user name or password")
+    return link
+
+
+def build_banner(cfg: Config) -> dict[str, Any] | None:
+    """The `banner` key (Anthropic docs: configuration#banner), or None when turned off."""
+    if not cfg.desktop_banner_enabled:
+        return None
+    color = cfg.desktop_banner_color.strip()
+    if not HEX_COLOR.match(color):
+        raise _bad("desktop_banner_color", "must look like #RRGGBB")
+    banner: dict[str, Any] = {
+        "enabled": True,
+        "text": _one_line("desktop_banner_text", cfg.desktop_banner_text, 200),
+        "backgroundColor": color,
+        "textColor": BANNER_TEXT_COLOR,
+    }
+    if cfg.desktop_banner_link.strip():
+        banner["linkUrl"] = _https_link("desktop_banner_link", cfg.desktop_banner_link)
+    return banner
 
 
 def gateway_base_url(url: str) -> str:
@@ -80,18 +141,28 @@ def build_profile(cfg: Config) -> dict[str, Any]:
     # so students would have to sign in again every hour.
     if token_type == "id_token" and "offline_access" not in {s.lower() for s in scopes}:
         scopes.append("offline_access")
-    return {
-        "deploymentDisplayName": DISPLAY_NAME,
-        "inferenceProvider": "gateway",
-        "inferenceGatewayBaseUrl": gateway_base_url(cfg.gateway_url),
-        "inferenceCredentialKind": kind,
-        "inferenceGatewayOidc": {
-            "clientId": cfg.client_id,
-            "issuer": f"https://login.microsoftonline.com/{cfg.tenant_id}/v2.0",
-            "bearerTokenType": token_type,
-            "scopes": " ".join(scopes),
-        },
-    }
+    profile: dict[str, Any] = {"deploymentDisplayName": DISPLAY_NAME}
+    if cfg.desktop_display_subtitle.strip():
+        profile["deploymentDisplaySubtitle"] = _one_line(
+            "desktop_display_subtitle", cfg.desktop_display_subtitle, 60
+        )
+    profile.update(
+        {
+            "inferenceProvider": "gateway",
+            "inferenceGatewayBaseUrl": gateway_base_url(cfg.gateway_url),
+            "inferenceCredentialKind": kind,
+            "inferenceGatewayOidc": {
+                "clientId": cfg.client_id,
+                "issuer": f"https://login.microsoftonline.com/{cfg.tenant_id}/v2.0",
+                "bearerTokenType": token_type,
+                "scopes": " ".join(scopes),
+            },
+        }
+    )
+    banner = build_banner(cfg)
+    if banner is not None:
+        profile["banner"] = banner
+    return profile
 
 
 def default_profile_path() -> Path:

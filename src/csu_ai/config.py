@@ -78,6 +78,17 @@ desktop_bearer_token_type = "access_token"
 # newer releases show a deprecation warning) or "external-idp" (newer
 # releases only). Switch once students' Claude Desktop is up to date.
 desktop_credential_kind = "interactive"
+
+# Banner Claude Desktop shows while it uses the CSU AI Gateway profile (it is
+# part of our profile only, so it disappears in Claude Pro mode). Text: one
+# line, 1-200 characters. Colour: #RRGGBB. Link: optional https:// URL.
+desktop_banner_enabled = true
+desktop_banner_text = "You're using Claude through the CSU AI Gateway"
+desktop_banner_color = "#1E4D2B"
+desktop_banner_link = ""
+
+# Optional second line under the profile name in Claude Desktop (1-60 characters).
+desktop_display_subtitle = ""
 """
 
 
@@ -134,6 +145,11 @@ class Config:
     allow_plaintext_cache: bool = False
     desktop_bearer_token_type: str = "access_token"
     desktop_credential_kind: str = "interactive"
+    desktop_banner_enabled: bool = True
+    desktop_banner_text: str = "You're using Claude through the CSU AI Gateway"
+    desktop_banner_color: str = "#1E4D2B"
+    desktop_banner_link: str = ""
+    desktop_display_subtitle: str = ""
 
     @property
     def authority(self) -> str:

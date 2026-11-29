@@ -206,6 +206,40 @@ def test_user_settings_in_our_profile_survive_off_and_on(configured, paths):
     assert profile["inferenceProvider"] == "gateway"
 
 
+def test_switch_rewrites_our_keys_from_current_config(configured, paths, monkeypatch):
+    """An upgrade (new banner, removed link) must reach the saved profile on the next `on`."""
+    seed_like_real(paths)
+    monkeypatch.setenv("CSU_AI_DESKTOP_BANNER_LINK", "https://ai.example.edu/help")
+    monkeypatch.setenv("CSU_AI_DESKTOP_DISPLAY_SUBTITLE", "Old subtitle")
+    api.desktop_on()
+    profile = read(paths.file(cd.PROFILE))
+    assert profile["banner"]["linkUrl"] == "https://ai.example.edu/help"
+    profile["autoModeEnabled"] = True  # added inside Desktop: must stay
+    profile["banner"]["text"] = "edited by hand"
+    desktop_write(paths.file(cd.PROFILE), profile)
+    monkeypatch.delenv("CSU_AI_DESKTOP_BANNER_LINK")
+    monkeypatch.delenv("CSU_AI_DESKTOP_DISPLAY_SUBTITLE")
+    monkeypatch.setenv("CSU_AI_DESKTOP_BANNER_TEXT", "New banner text")
+    assert api.desktop_on().changed is True
+    profile = read(paths.file(cd.PROFILE))
+    assert profile["banner"] == {
+        "enabled": True,
+        "text": "New banner text",
+        "backgroundColor": "#1E4D2B",
+        "textColor": "#FFFFFF",
+    }
+    assert "deploymentDisplaySubtitle" not in profile
+    assert profile["autoModeEnabled"] is True
+
+
+def test_banner_only_in_our_profile(configured, paths):
+    seed_like_real(paths)
+    api.desktop_on()
+    for key in (cd.NORMAL, cd.THREEP, cd.META):
+        assert "banner" not in read(paths.file(key))
+    assert read(paths.file(cd.PROFILE))["banner"]["enabled"] is True
+
+
 def test_on_twice_is_a_no_op_and_keeps_previous_applied_id(configured, paths):
     seed_like_real(paths)
     api.desktop_on()

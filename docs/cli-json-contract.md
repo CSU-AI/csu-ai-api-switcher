@@ -193,8 +193,21 @@ remains. The profile holds public configuration only. (The unreleased bare
 Config keys used: `gateway_url` (base URL without `/v1`), `client_id`,
 `tenant_id` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`),
 `scopes` (joined with spaces), `desktop_bearer_token_type`
-(default `access_token`) and `desktop_credential_kind`. `desktop_installed` is
-a best-effort check for the Claude Desktop app on this OS; null when unknown.
+(default `access_token`), `desktop_credential_kind`, and the banner keys
+below. `desktop_installed` is a best-effort check for the Claude Desktop app
+on this OS; null when unknown.
+
+The profile carries Claude Desktop's documented `banner` key
+(https://claude.com/docs/third-party/claude-desktop/configuration#banner)
+while `desktop_banner_enabled` is true (default):
+`{"enabled": true, "text": <desktop_banner_text>, "backgroundColor":
+<desktop_banner_color>, "textColor": "#FFFFFF"}`, plus `"linkUrl"` only when
+`desktop_banner_link` is set. `deploymentDisplaySubtitle` is added only when
+`desktop_display_subtitle` is set. Invalid values give `not_configured`:
+banner text must be one line, 1-200 characters after trimming; the colour
+`#RRGGBB`; the link `https://` with a host and no user name or password; the
+subtitle one line, 1-60 characters. The banner lives only in our profile, so
+it shows in gateway mode and is gone in Claude Pro mode.
 
 ### `csu-ai --json desktop status`
 
@@ -251,7 +264,7 @@ Files, under the base dir (macOS `~/Library/Application Support`, Windows
 |---|---|---|
 | `Claude/claude_desktop_config.json` | set `deploymentMode` to `"3p"` | set `deploymentMode` to `"1p"` |
 | `Claude-3p/claude_desktop_config.json` | set `deploymentMode` to `"3p"` | set `deploymentMode` to `"1p"` |
-| `Claude-3p/configLibrary/<profile_id>.json` | merge our keys (the export profile) into it, keep other keys | leave the file (unregistered, Desktop ignores it); delete it if it was ours alone and unchanged |
+| `Claude-3p/configLibrary/<profile_id>.json` | write our keys fresh from the current config (the export profile plus `inferenceGatewayOidc.appendOfflineAccess: true`, which Desktop's own Import adds); our keys that the config no longer produces (e.g. a removed banner link or subtitle) are dropped; keys Desktop or the student added stay | leave the file (unregistered, Desktop ignores it); delete it if it was ours alone and unchanged |
 | `Claude-3p/configLibrary/_meta.json` | add `{"id": <profile_id>, "name": "CSU AI Gateway"}` to `entries` (or rename ours in place); set `appliedId` to ours | remove our entry; restore the `appliedId` that was there before `on` if that entry still exists, else drop `appliedId` |
 
 Every other key and every other entry is kept in place. Our profile id is
