@@ -1,14 +1,18 @@
-# csu-ai: student helper for the CSU AI Gateway
+# CSU AI API Switcher
 
-`csu-ai` signs a student in with CSU Entra and switches Claude Code (CLI and
-VS Code extension) between the CSU AI Gateway and their personal Claude login.
-It is Track A of the client kit: see [docs/allotment/05-client-kit.md](../../docs/allotment/05-client-kit.md).
+`csu-ai` signs users in with CSU Entra and switches Claude Code between the
+CSU AI Gateway and their personal Claude login. The VS Code extension can use
+the same Claude Code settings. Claude Desktop has its own profile import and
+sign-in. This repository contains the client, extracted from
+`clients/csu-ai` on the gateway repository's `allotment-design` branch.
 
-Status: built against the documented gateway contract. The gateway and
-`GET /me/budget` do not exist yet, so nothing here has run against the real
-service. Everything is covered by tests with MSAL and HTTP mocked.
+The Python package is ready for local development with Python 3.11 or later.
+The tests mock MSAL and gateway calls. Live sign-in, billing, and switching
+are still pilot acceptance tests.
 
 - [Developer guide](#developer-guide)
+- [Claude Desktop pilot](#claude-desktop-pilot)
+- [Release testing](#release-testing)
 - [Student guide (draft)](#student-guide-draft)
 
 ---
@@ -17,9 +21,9 @@ service. Everything is covered by tests with MSAL and HTTP mocked.
 
 ## How it works
 
-Claude Code has no OIDC sign-in for a generic gateway, but it runs an
-`apiKeyHelper` command to get a credential. `csu-ai on` sets that command to
-`csu-ai token`, which prints a fresh Entra token. `csu-ai off` removes it.
+Claude Code can run an `apiKeyHelper` command to get a gateway credential.
+`csu-ai on` sets it to `csu-ai token`, which prints a fresh Entra token.
+`csu-ai off` restores the previous settings.
 
 ```
 Claude Code ──runs every ~5 min──> csu-ai token ──reads──> OS credential store (MSAL cache)
@@ -73,7 +77,7 @@ mode, `msal_cache.bin`.
 | `tenant_id` | CSU Entra tenant **GUID** (not a domain name: MSAL records tokens under the GUID, so a domain would never match the cache) | placeholder |
 | `client_id` | Public-client app registration | placeholder |
 | `scopes` | Scopes to request. Do not list `openid`, `profile`, `offline_access` (MSAL adds them and rejects duplicates) | `api://<client>/access_as_user` placeholder |
-| `token_type` | `access` (default): access token for `scopes`. `id`: the ID token (audience = client id). Settles P0 gate item 3 without a code change. With `id` and empty `scopes`, the helper requests Graph `User.Read` so MSAL also asks for `offline_access` and sign-in can refresh. | `access` |
+| `token_type` | `access` requests an access token for `scopes`. `id` requests an ID token with the client ID as its audience. With `id` and empty `scopes`, the helper requests delegated Graph `User.Read` so MSAL also requests `offline_access` for refresh. | `access` |
 | `gateway_url` | Base URL, becomes `ANTHROPIC_BASE_URL` | placeholder |
 | `budget_url` | Optional full URL if balance is not at `<gateway_url>/me/budget` | empty |
 | `haiku_model` | Becomes `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Must be a name the gateway accepts. | `claude-haiku-5-5` |
@@ -83,8 +87,8 @@ All "REPLACE" values must be set before `login` or `on` will run.
 
 ### Expected `/me/budget` response
 
-Not specified anywhere yet ([04-reporting.md](../../docs/allotment/04-reporting.md) only names the endpoint).
-The client assumes, with `Authorization: Bearer <token>`:
+The client calls the gateway with `Authorization: Bearer <token>` and reads
+the response as follows.
 
 | Status | Meaning | Shown as |
 |---|---|---|
@@ -130,18 +134,17 @@ flags from Claude Code) uses the same store.
 ## Run the tests
 
 ```bash
-cd clients/csu-ai
-uv sync            # creates .venv with msal, msal-extensions, pytest, ruff
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
+uv sync --locked
+uv run --locked pytest
+uv run --locked ruff check .
+uv run --locked ruff format --check .
 ```
 
 ## Install locally
 
 ```bash
-uv tool install --from clients/csu-ai csu-ai     # or: pipx install clients/csu-ai
-csu-ai config --init                              # then edit config.toml
+uv tool install --from . csu-ai  # or: pipx install .
+csu-ai config --init            # then edit config.toml
 ```
 
 For development without installing: `uv run csu-ai ...` or `python -m csu_ai ...`.
@@ -176,14 +179,52 @@ interpreter and prints the time (`pytest -s`).
 | Settings precedence | Managed > command line `--settings` > project local > shared project > user (`~/.claude/settings.json`). `env` values in settings replace the shell's in most sessions. `CLAUDE_CONFIG_DIR` moves the user directory. | [settings#settings-precedence](https://code.claude.com/docs/en/settings#settings-precedence), [env-vars](https://code.claude.com/docs/en/env-vars) |
 | Credential precedence | `ANTHROPIC_AUTH_TOKEN` > `ANTHROPIC_API_KEY` > `apiKeyHelper` > `CLAUDE_CODE_OAUTH_TOKEN` > ... > saved claude.ai login. | [authentication#authentication-precedence](https://code.claude.com/docs/en/authentication#authentication-precedence) |
 
-Where these differ from the specs, see "Implementation notes (P4)" at the end of
-[05-client-kit.md](../../docs/allotment/05-client-kit.md).
+## Claude Desktop pilot
 
-## Not done / open
+Use the in-app configuration editor to set up Gateway with Interactive
+sign-in, then export the profile as JSON. Use the gateway URL without
+`/v1`, the CSU SSO client ID, the CSU Entra issuer, and the gateway API
+scope. For the access-token pilot, set `bearerTokenType` to `access_token`
+and verify that the gateway accepts the resulting audience. Register the
+Desktop browser redirect `http://127.0.0.1/callback` in Entra. The CLI's
+MSAL browser flow uses the separate `http://localhost` redirect.
 
-- Not tested against a real Entra tenant, the real gateway, or the VS Code extension (spikes S1, S3, S4).
-- Windows and Linux are untested. `list2cmdline` quoting for `cmd` and the libsecret path need a real run.
-- No Desktop config, signed installers, CC Switch support, or Track B.
+The exported profile should include these settings with the pilot values.
+
+```json
+{
+  "deploymentDisplayName": "CSU AI Gateway",
+  "inferenceProvider": "gateway",
+  "inferenceGatewayBaseUrl": "https://gateway.example.edu",
+  "inferenceCredentialKind": "interactive",
+  "inferenceGatewayOidc": {
+    "clientId": "<CSU SSO client ID>",
+    "issuer": "https://login.microsoftonline.com/<CSU tenant ID>/v2.0",
+    "bearerTokenType": "access_token",
+    "scopes": "api://<gateway API application ID>/access_as_user"
+  }
+}
+```
+
+Give the profile the display name `CSU AI Gateway` and leave the deployment
+mode chooser available so students can return to their personal account.
+The file contains public configuration only. Sign-in and profile import
+take place in Claude Desktop. See [Anthropic's gateway SSO setup](https://claude.com/docs/third-party/claude-desktop/gateway#set-up-single-sign-on)
+and [JSON import instructions](https://claude.com/docs/third-party/claude-desktop/in-app-configuration#set-up-a-device-without-mdm).
+
+## Release testing
+
+The planned downloads are for macOS, Windows, and Linux. Start with an
+unmanaged device on each OS and a real CSU student account off campus.
+
+- Run CLI sign-in and `on` → `off` → `on`. Verify that personal settings
+  are restored and that Windows can run the helper from a path with spaces.
+  On Linux, test with the desktop keyring and libsecret.
+- Import the Desktop profile and switch Pro → CSU → Pro → CSU. Record which
+  sign-ins survive and check the CSU display name before sending a request.
+- Confirm streaming and token refresh in each CSU client. Verify that CSU
+  requests debit the right allocation and personal requests do not.
+- Confirm that the VS Code extension picks up the CLI configuration.
 
 ---
 
@@ -200,19 +241,16 @@ account. Your personal subscription is never touched.
 
 ### 1. Install
 
-1. Install `uv` (<link to uv install page>). You do not need admin rights.
+1. [Install uv](https://docs.astral.sh/uv/getting-started/installation/).
 2. In a terminal: `uv tool install <CSU download location of csu-ai>`
 3. Check it: `csu-ai --help`
 
 *VS Code extension:* after `csu-ai on`, add `"claudeCode.disableLoginPrompt": true`
 to your VS Code settings so the extension does not ask for an Anthropic sign-in.
-**Unverified** (spike S3): confirm the setting name and that the panel works
-before this ships.
+Confirm the panel works with CSU sign-in during release testing.
 
-*Claude Desktop:* **[Placeholder.]** Desktop uses a configuration file imported
-from the app (Developer → Configure Third-Party Inference → Import). That file
-is exported from Desktop itself and is not produced by this tool. Steps will be
-added once the file exists.
+*Claude Desktop:* Use the [Desktop profile import](#claude-desktop-pilot) and
+sign in with your CSU account.
 
 ### 2. Sign in
 
@@ -258,9 +296,8 @@ usage bars are not available. Some web or server-side tools may not work either
 (to be confirmed).
 
 Claude Code still sends some background traffic outside the gateway to Anthropic
-and other services (version checks, telemetry, release notes). We leave it on
-so Claude Code can keep itself up to date. <Confirm with David before release;
-spec 05-client-kit "Decision for David".>
+and other services (version checks, telemetry, release notes). Confirm the
+pilot's background traffic settings before publishing the student guide.
 
 If you also have `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set in your
 shell, remove it first (`unset ANTHROPIC_API_KEY`); it would be sent instead of
