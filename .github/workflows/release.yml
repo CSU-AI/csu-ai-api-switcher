@@ -56,10 +56,10 @@ jobs:
       # Fail here, before six builds start, if a CSU_* variable is missing.
       - name: Check the defaults.toml variables
         env:
-          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID }}
-          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID }}
-          CSU_SCOPES: ${{ vars.CSU_SCOPES }}
-          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL }}
+          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID || secrets.CSU_TENANT_ID }}
+          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID || secrets.CSU_CLIENT_ID }}
+          CSU_SCOPES: ${{ vars.CSU_SCOPES || secrets.CSU_SCOPES }}
+          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL || secrets.CSU_GATEWAY_URL }}
         run: python3 .github/scripts/write_defaults.py "$RUNNER_TEMP/defaults.toml"
 
       - name: Check the updater public key
@@ -199,10 +199,10 @@ jobs:
 
       - name: Generate defaults.toml
         env:
-          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID }}
-          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID }}
-          CSU_SCOPES: ${{ vars.CSU_SCOPES }}
-          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL }}
+          CSU_TENANT_ID: ${{ vars.CSU_TENANT_ID || secrets.CSU_TENANT_ID }}
+          CSU_CLIENT_ID: ${{ vars.CSU_CLIENT_ID || secrets.CSU_CLIENT_ID }}
+          CSU_SCOPES: ${{ vars.CSU_SCOPES || secrets.CSU_SCOPES }}
+          CSU_GATEWAY_URL: ${{ vars.CSU_GATEWAY_URL || secrets.CSU_GATEWAY_URL }}
         run: uv run --no-project --python 3.13 python .github/scripts/write_defaults.py "$RUNNER_TEMP/defaults.toml"
 
       # ---------------------------------------------------------------- macOS signing
