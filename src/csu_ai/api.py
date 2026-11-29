@@ -110,6 +110,8 @@ def status(project_dir: Path | None = None, scan_cwd: bool = True) -> StatusResu
         info = auth.get_token(cfg)
     except CsuAiError as exc:
         sign_in_error = str(exc)
+    except Exception as exc:  # status must still report mode and conflicts
+        sign_in_error = f"could not check the sign-in ({type(exc).__name__})"
 
     gateway_info = None
     repinned = None

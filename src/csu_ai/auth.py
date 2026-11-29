@@ -31,6 +31,7 @@ from csu_ai.config import Config, msal_cache_file
 from csu_ai.errors import (
     KEYCHAIN_UNAVAILABLE,
     LOGIN_FAILED,
+    NOT_CONFIGURED,
     NOT_SIGNED_IN,
     CsuAiError,
 )
@@ -50,6 +51,10 @@ STORE_HELP = (
     "sign-in in a file readable only by you (less safe)."
 )
 NETWORK_HELP = "Could not reach Microsoft sign-in. Check your network connection."
+AUTHORITY_HELP = (
+    "Microsoft sign-in does not recognise the configured tenant_id. "
+    "Run `csu-ai config` and check tenant_id."
+)
 NOT_SIGNED_IN_HELP = "Not signed in. Run: csu-ai login"
 
 # Seconds MSAL waits on Entra. Without this a dead network would hang `csu-ai token`
@@ -240,6 +245,9 @@ def store_errors() -> Iterator[None]:
     except Exception as exc:
         if _is_network_error(exc):
             raise CsuAiError(NETWORK_HELP, LOGIN_FAILED) from exc
+        if isinstance(exc, ValueError) and "authority" in str(exc).lower():
+            # MSAL's tenant discovery answered, but not for this tenant_id.
+            raise CsuAiError(AUTHORITY_HELP, NOT_CONFIGURED) from exc
         if isinstance(exc, OSError):
             raise CsuAiError(STORE_HELP, KEYCHAIN_UNAVAILABLE) from exc
         raise

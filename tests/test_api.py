@@ -218,3 +218,19 @@ def test_config_result_reports_sources(monkeypatch):
     assert data["sources"]["tenant_id"] == "builtin"
     assert "gateway_url" not in data["placeholders"]
     assert "tenant_id" in data["placeholders"]
+
+
+def test_unknown_tenant_is_not_configured():
+    with pytest.raises(CsuAiError) as info, auth.store_errors():
+        raise ValueError("Unable to get authority configuration for https://login...")
+    assert info.value.code == "not_configured"
+
+
+def test_status_survives_an_unexpected_sign_in_error(configured, monkeypatch):
+    def boom(cfg):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(auth, "get_token", boom)
+    result = api.status()
+    assert result.signed_in is False
+    assert "RuntimeError" in result.sign_in_error and SECRET not in result.sign_in_error
