@@ -133,7 +133,11 @@ Exit 0 even when already off.
   (`<path> statusline`). Without it, the CLI keeps today's behaviour
   (`helper_executable()`).
 - `on` refuses (`transient_path`) when the resolved path is under `/Volumes/`,
-  `/tmp/.mount_`, a PyInstaller `_MEI` dir, or the OS temp dir.
+  `/tmp/.mount_`, a macOS App Translocation folder (`/AppTranslocation/`), a
+  PyInstaller `_MEI` dir, or the OS temp dir. The path must be absolute.
+- The path may contain spaces. `on` quotes it for the shell Claude Code uses
+  (POSIX `shlex` quoting on macOS/Linux, `"..."` on Windows) and recognises
+  equivalent quoting when checking mode, repointing and turning off.
 - On every app start the app runs `csu-ai --json status`; when mode is `csu`
   and `helper_path` differs from the app's current path, it runs
   `csu-ai --json on` again to repoint the helper (the CLI must keep the

@@ -482,13 +482,22 @@ def login(
             )
             result = app.acquire_token_by_device_flow(flow)
         else:
-            result = app.acquire_token_interactive(
-                _request_scopes(cfg),
-                prompt=msal.Prompt.SELECT_ACCOUNT,
-                timeout=LOGIN_TIMEOUT_SECONDS,
-                success_template=SUCCESS_PAGE,
-                error_template=ERROR_PAGE,
-            )
+            try:
+                result = app.acquire_token_interactive(
+                    _request_scopes(cfg),
+                    prompt=msal.Prompt.SELECT_ACCOUNT,
+                    timeout=LOGIN_TIMEOUT_SECONDS,
+                    success_template=SUCCESS_PAGE,
+                    error_template=ERROR_PAGE,
+                )
+            except RuntimeError as exc:
+                # msal.oauth2cli.oauth2.BrowserInteractionTimeoutError subclasses it.
+                if "time" not in str(exc).lower():
+                    raise
+                raise CsuAiError(
+                    f"Sign-in timed out after {LOGIN_TIMEOUT_SECONDS // 60} minutes. Try again.",
+                    LOGIN_FAILED,
+                ) from exc
         if result and "error" not in result:
             _keep_only_signed_in_account(app, result)
     if not result or "error" in result:

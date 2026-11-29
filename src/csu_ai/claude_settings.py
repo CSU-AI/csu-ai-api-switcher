@@ -225,6 +225,8 @@ def transient_reason(path: str) -> str | None:
             return "it is on a mounted disk image or external volume (/Volumes)"
         if unixish.startswith("/tmp/.mount_") or "/tmp/.mount_" in unixish:
             return "it is inside a running AppImage mount"
+        if "/AppTranslocation/" in unixish:
+            return "macOS is running the app from a temporary copy (App Translocation)"
         parts = re.split(r"[\\/]", candidate)
         if any(_MEI_DIR.match(part) for part in parts):
             return "it is inside a PyInstaller temporary unpack folder"
@@ -256,6 +258,45 @@ def shell_command(argv: list[str]) -> str:
     if sys.platform.startswith("win"):
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
+
+
+def _split_command(command: str) -> list[str] | None:
+    """argv of a shell command string, for POSIX sh or Windows cmd quoting. None if unparsable."""
+    try:
+        if sys.platform.startswith("win"):
+            return [part.strip('"') for part in shlex.split(command, posix=False)]
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def _same_command(a: object, b: object) -> bool:
+    if a == b:
+        return True
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    split_a, split_b = _split_command(a), _split_command(b)
+    return split_a is not None and split_a == split_b
+
+
+def same_value(current: object, added: object) -> bool:
+    """Is `current` the value `on` wrote? Commands match quoted or unquoted.
+
+    A helper path with spaces is written quoted ('/Applications/CSU AI.app/…'
+    on macOS, "C:\\…\\CSU AI\\csu-ai.exe" on Windows). A tool that rewrote the
+    file with other but equivalent quoting must still count as ours, so
+    `off`, `status` and a repointing `on` recognise it.
+    """
+    if current == added:
+        return True
+    if isinstance(current, dict) and isinstance(added, dict):
+        if set(current) != set(added):
+            return False
+        return all(
+            _same_command(current[k], added[k]) if k == "command" else current[k] == added[k]
+            for k in added
+        )
+    return _same_command(current, added)
 
 
 def desired_values(
@@ -350,7 +391,7 @@ def turn_on(
     for path, value in desired_values(cfg, haiku_model, exe).items():
         current = _get(settings.data, path)
         old = _entry_for(path, state) if previous_same_file else None
-        if old is not None and current == old["added"]:
+        if old is not None and same_value(current, old["added"]):
             # Running `on` again: keep the original prior value, not our own.
             had_prior, prior = old["had_prior"], old.get("prior")
         else:
@@ -422,7 +463,7 @@ def turn_off(settings_path: Path | None = None) -> ChangeReport:
         path = tuple(entry["path"])
         name = ".".join(path)
         current = _get(settings.data, path)
-        if current == entry["added"]:
+        if same_value(current, entry["added"]):
             if entry["had_prior"]:
                 _set(settings.data, path, entry["prior"])
             else:
@@ -461,7 +502,7 @@ def detect_mode(settings_path: Path) -> str:
     present = []
     for entry in state["entries"]:
         if tuple(entry["path"]) in (API_KEY_HELPER, BASE_URL):
-            present.append(_get(data, tuple(entry["path"])) == entry["added"])
+            present.append(same_value(_get(data, tuple(entry["path"])), entry["added"]))
     if present and all(present):
         return MODE_CSU
     if any(present):

@@ -24,13 +24,16 @@ release workflow exists):
 |---|---|
 | macOS (Apple silicon and Intel) | `CSU-AI-<version>.dmg` (drag the app to Applications first) |
 | Windows | `CSU-AI-<version>-setup.exe` |
-| Linux | `CSU-AI-<version>.AppImage` or `.deb` |
+| Linux | `CSU-AI-<version>.deb` (AppImage only once the app copies its helper out of the AppImage mount, which Claude Code cannot rely on) |
 
-On macOS, run the app from Applications, not from the mounted disk image.
-Claude Code would lose the helper when the image is ejected, so the app
-refuses to turn CSU on from there.
+On macOS, move the app to Applications and run it from there, not from the
+mounted disk image or Downloads. Claude Code would lose the helper when the
+image is ejected (or when macOS runs a quarantined app from a temporary copy),
+so the app refuses to turn CSU on from there.
 
 ## Using it
+
+Button names below are provisional until the app's UI is final.
 
 1. Open CSU AI and click **Sign in**. Sign in with your CSU account in the
    browser.
@@ -244,7 +247,12 @@ flags from Claude Code) uses the same store.
 - The helper path is `CSU_AI_HELPER_PATH` when set (the desktop app passes its
   bundled sidecar), else the frozen executable, else the installed `csu-ai`.
   `on` refuses (`transient_path`) a path under `/Volumes/`, an AppImage mount
-  (`/tmp/.mount_*`), a PyInstaller `_MEI*` folder or the OS temp folder.
+  (`/tmp/.mount_*`), a macOS App Translocation copy (`…/AppTranslocation/…`),
+  a PyInstaller `_MEI*` folder or the OS temp folder.
+- The helper path is quoted for the shell that runs it (`'…'` for sh, `"…"` for
+  cmd), so paths with spaces such as `/Applications/CSU AI.app/…` work. `off`,
+  `status` and a repointing `on` also recognise the command when another tool
+  re-quoted it equivalently.
 - URL and credential are always written together.
 - A timestamped backup (`settings.json.csu-ai-backup-<time>`) is made before every write, and writes are atomic. A symlinked `settings.json` stays a symlink.
 - `state.json` records, per key, the value `on` wrote and the prior value (or that there was none), plus the helper path. `off` restores exactly that. A key whose value no longer equals what `on` wrote is left alone with a message. `env` and the file itself are removed only if `on` created them and they are empty again.
@@ -291,13 +299,12 @@ sign-in in the browser.
 Entra setup for Desktop: the app registration must be a public client
 ("Mobile and desktop applications") with the redirect
 `http://127.0.0.1/callback` (not `localhost`). The CLI's MSAL browser flow
-uses the separate `http://localhost` redirect. Use Desktop's built-in
-deployment chooser to return to a personal account.
+uses the separate `http://localhost` redirect.
 
 To confirm in the pilot: that Desktop accepts a hand-written profile (the docs
 describe importing a file made by Export > JSON config), the exact shape of
-`inferenceGatewayOidc` in that export, and how switching back to the personal
-account works.
+`inferenceGatewayOidc` in that export (object or JSON string), and how a
+student switches back to the personal account (Anthropic's pages do not say).
 
 ## Packaging the desktop sidecar
 
@@ -356,8 +363,10 @@ interpreter and prints the time (`pytest -s`).
 
 Frozen sidecar, measured 2026-11-28 on macOS arm64 by `build_sidecar.py`
 (Python 3.13, PyInstaller 6.22, plaintext cache, median of 5): **about 0.10 s**
-with a cached token. Without a cache, `token` fails with "Not signed in" after
-about 0.5 s, most of it MSAL asking Entra for the tenant metadata.
+with a cached token. Without a cache, `token` exits 1 after about 0.5 s,
+most of it a network round trip in which MSAL asks Entra for the tenant's
+metadata (with the smoke test's fake tenant that lookup fails, so the message
+is the `not_configured` tenant one rather than "Not signed in").
 
 ## Verified against Anthropic's docs (2026-11-20)
 

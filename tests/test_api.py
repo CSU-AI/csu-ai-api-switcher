@@ -234,3 +234,19 @@ def test_status_survives_an_unexpected_sign_in_error(configured, monkeypatch):
     result = api.status()
     assert result.signed_in is False
     assert "RuntimeError" in result.sign_in_error and SECRET not in result.sign_in_error
+
+
+def test_login_timeout_is_login_failed(configured, monkeypatch):
+    from msal.oauth2cli.oauth2 import BrowserInteractionTimeoutError
+
+    from tests.test_login import FakeApp
+
+    class Slow(FakeApp):
+        def acquire_token_interactive(self, *a, **k):
+            raise BrowserInteractionTimeoutError("User did not complete the flow in time")
+
+    monkeypatch.setattr(auth, "_build_app", lambda cfg: Slow())
+    with pytest.raises(CsuAiError) as info:
+        api.login()
+    assert info.value.code == "login_failed"
+    assert "timed out" in str(info.value)

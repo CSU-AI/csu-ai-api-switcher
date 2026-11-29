@@ -302,3 +302,75 @@ def test_prepare_uninstall_turns_off_and_is_safe_twice(cfg, settings_path, monke
     assert settings_path.read_text(encoding="utf-8") == original
     assert cli.main(["prepare-uninstall"]) == 0  # already off: still exit 0
     assert "Nothing else to do" in capsys.readouterr().out
+
+
+def test_helper_path_with_spaces_is_quoted_for_sh(cfg, settings_path, monkeypatch):
+    monkeypatch.setattr(cs.sys, "platform", "darwin")
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", APP_A)
+    original = write(settings_path, {"apiKeyHelper": "~/bin/mine"})
+    cs.turn_on(cfg, settings_path)
+    data = json.loads(settings_path.read_text())
+    assert data["apiKeyHelper"] == f"'{APP_A}' token"
+    assert data["statusLine"]["command"] == f"'{APP_A}' statusline"
+    assert cs.detect_mode(settings_path) == cs.MODE_CSU
+    cs.turn_off()
+    assert settings_path.read_text(encoding="utf-8") == original
+
+
+WIN_APP = r"C:\Users\Jane Doe\AppData\Local\CSU AI\csu-ai-cli\csu-ai.exe"
+WIN_APP_B = r"C:\Program Files\CSU AI\csu-ai-cli\csu-ai.exe"
+
+
+def test_helper_path_with_spaces_is_quoted_for_cmd(cfg, settings_path, monkeypatch):
+    monkeypatch.setattr(cs.sys, "platform", "win32")
+    monkeypatch.setattr(cs, "check_helper_path", lambda exe: None)  # C:\ is not absolute here
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", WIN_APP)
+    original = write(settings_path, {"apiKeyHelper": "mine.cmd"})
+    cs.turn_on(cfg, settings_path)
+    data = json.loads(settings_path.read_text())
+    assert data["apiKeyHelper"] == f'"{WIN_APP}" token'
+    assert data["statusLine"]["command"] == f'"{WIN_APP}" statusline'
+    assert cs.detect_mode(settings_path) == cs.MODE_CSU
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", WIN_APP_B)
+    cs.turn_on(cfg, settings_path)  # repoint
+    assert json.loads(settings_path.read_text())["apiKeyHelper"] == f'"{WIN_APP_B}" token'
+    cs.turn_off()
+    assert settings_path.read_text(encoding="utf-8") == original
+
+
+def test_requoted_helper_still_counts_as_ours(cfg, settings_path, monkeypatch):
+    """Another tool rewrote our command with different but equivalent quoting."""
+    monkeypatch.setattr(cs.sys, "platform", "darwin")
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", APP_A)
+    original = write(settings_path, {"theme": "dark"})
+    cs.turn_on(cfg, settings_path)
+    data = json.loads(settings_path.read_text())
+    data["apiKeyHelper"] = f'"{APP_A}" token'
+    data["statusLine"]["command"] = APP_A.replace(" ", "\\ ") + " statusline"
+    settings_path.write_text(json.dumps(data, indent=2) + "\n")
+    assert cs.detect_mode(settings_path) == cs.MODE_CSU
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", APP_B)
+    cs.turn_on(cfg, settings_path)  # repoint keeps the original prior values
+    cs.turn_off()
+    assert settings_path.read_text(encoding="utf-8") == original
+
+
+def test_unquoted_path_with_spaces_is_not_ours(cfg, settings_path, monkeypatch):
+    """Unquoted, sh would split it into different words: a different command."""
+    monkeypatch.setattr(cs.sys, "platform", "darwin")
+    assert not cs.same_value(f"{APP_A} token", f"'{APP_A}' token")
+
+
+def test_app_translocation_is_refused(cfg, settings_path, monkeypatch):
+    path = (
+        "/private/var/folders/xy/abc123/T/AppTranslocation/0A1B2C3D/d/"
+        "CSU AI.app/Contents/Resources/csu-ai-cli/csu-ai"
+    )
+    monkeypatch.setenv("CSU_AI_HELPER_PATH", path)
+    with pytest.raises(CsuAiError) as info:
+        cs.turn_on(cfg, settings_path)
+    assert info.value.code == "transient_path"
+    assert "Translocation" in str(info.value)
+    assert "Translocation" in cs.transient_reason(
+        "/private/var/folders/xy/abc123/AppTranslocation/X/d/CSU AI.app/csu-ai"
+    )

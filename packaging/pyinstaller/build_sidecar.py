@@ -328,6 +328,7 @@ def main() -> int:
         log(f"status: {json.dumps(report['--json status'])}")
         log(f"token (cached, median of 5): {report['token_cached_ms']} ms")
         log(f"token (no cache, median of 5): {report['token_absent_cache_ms']} ms")
+        log(f"token (no cache) said: {report['token_absent_cache_stderr']}")
         sources = report["config_without_env"].get("data", {}).get("sources", {})
         log(f"config sources without CSU_AI_* env: {json.dumps(sources)}")
         if args.defaults is not None and sources.get("gateway_url") != "defaults":
