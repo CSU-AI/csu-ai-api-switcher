@@ -54,20 +54,38 @@ pub async fn logout(app: AppHandle) -> Value {
     v
 }
 
+/// `restart`: quit and reopen Claude Desktop if it is running (the UI asked first).
 #[tauri::command]
-pub async fn prepare_uninstall(app: AppHandle) -> Value {
-    let v = run(&app, &["prepare-uninstall"]).await;
+pub async fn prepare_uninstall(app: AppHandle, restart: Option<bool>) -> Value {
+    let mut args = vec!["prepare-uninstall"];
+    if restart.unwrap_or(false) {
+        args.push("--restart");
+    }
+    let v = run(&app, &args).await;
     status_and_tray(&app).await;
     v
 }
 
-/// Build the Claude Desktop gateway profile. `out` is an optional save path.
+/// Build the Claude Desktop gateway profile for manual import. `out` is an optional save path.
 #[tauri::command]
 pub async fn desktop_profile(app: AppHandle, out: Option<String>) -> Value {
     match out.as_deref().filter(|s| !s.is_empty()) {
-        Some(path) => run(&app, &["desktop", "--out", path]).await,
-        None => run(&app, &["desktop"]).await,
+        Some(path) => run(&app, &["desktop", "export", "--out", path]).await,
+        None => run(&app, &["desktop", "export"]).await,
     }
+}
+
+/// Switch Claude Desktop: `gateway` true = CSU AI Gateway, false = Claude Pro.
+/// `restart` lets the CLI quit and reopen a running Claude Desktop.
+#[tauri::command]
+pub async fn desktop_switch(app: AppHandle, gateway: bool, restart: bool) -> Value {
+    let mut args = vec!["desktop", if gateway { "on" } else { "off" }];
+    if restart {
+        args.push("--restart");
+    }
+    let v = run(&app, &args).await;
+    status_and_tray(&app).await;
+    v
 }
 
 /// Streams NDJSON login events over `on_event`. Resolves after the `done` event.
