@@ -22,8 +22,11 @@ csu-ai [--json] <command>
   status             show which mode is active and whether the gateway accepts you
   logout             delete the stored sign-in
   config             show the configuration (--init creates the config file)
-  desktop            write the Claude Desktop gateway profile and show import steps
-  prepare-uninstall  turn CSU mode off before the app is removed
+  desktop status     show whether Claude Desktop uses Claude Pro or the CSU AI Gateway
+  desktop on|off     switch Claude Desktop to the gateway / back to Claude Pro
+                     (--restart quits and reopens Claude Desktop if it is running)
+  desktop export     write the profile for manual import and show the steps
+  prepare-uninstall  turn CSU mode off (Claude Code and Claude Desktop) before removal
 
   --json             machine-readable output for the desktop app (not for token/statusline)
 """
@@ -124,12 +127,17 @@ def cmd_off() -> int:
     return 0
 
 
-def cmd_prepare_uninstall() -> int:
+def cmd_prepare_uninstall(args) -> int:
     from csu_ai import api
 
-    result = api.off()
-    _print_off(result)
-    if not result.changed:
+    result = api.prepare_uninstall(restart=args.restart)
+    if result.changed:
+        print("CSU AI Gateway is OFF. Claude Code will use your personal login again.")
+    for note in result.notes:
+        print(note)
+    if result.desktop_changed:
+        print("Claude Desktop is back on Claude Pro and the CSU profile is removed.")
+    if not result.changed and not result.desktop_changed:
         print("CSU AI Gateway is off. Nothing else to do before uninstalling.")
     return 0
 
@@ -176,17 +184,53 @@ def cmd_config(args) -> int:
     return 0
 
 
+DESKTOP_MODE_LABELS = {
+    "pro": "Claude Pro (your Anthropic sign-in)",
+    "gateway": "CSU AI Gateway",
+    "other": "another third-party profile",
+    "unknown": "unknown",
+}
+
+
 def cmd_desktop(args) -> int:
     from csu_ai import api
 
-    result = api.desktop(out=args.out)
-    print(f"Wrote the Claude Desktop profile to {result.path}")
-    if result.desktop_installed is False:
-        print("Claude Desktop does not seem to be installed here. Install it first.")
-    print("\nTo import it:")
-    for number, step in enumerate(result.steps, 1):
-        print(f"  {number}. {step}")
-    print(f"\nAnthropic's instructions: {result.docs_url}")
+    action = args.desktop_command or "status"
+    if action == "export":
+        result = api.desktop_export(out=args.out)
+        print(f"Wrote the Claude Desktop profile to {result.path}")
+        if result.desktop_installed is False:
+            print("Claude Desktop does not seem to be installed here. Install it first.")
+        print("\nTo import it:")
+        for number, step in enumerate(result.steps, 1):
+            print(f"  {number}. {step}")
+        print(f"\nAnthropic's instructions: {result.docs_url}")
+        return 0
+    if action == "status":
+        s = api.desktop_status()
+        print(f"Claude Desktop: {DESKTOP_MODE_LABELS[s.mode]}")
+        if s.installed is False:
+            print("Installed:      no")
+        if s.running is not None:
+            print(f"Running:        {'yes' if s.running else 'no'}")
+        if s.message:
+            print(s.message)
+        return 0
+    switch = api.desktop_on if action == "on" else api.desktop_off
+    result = switch(restart=args.restart)
+    target = DESKTOP_MODE_LABELS[result.mode]
+    if not result.changed:
+        print(f"Claude Desktop already uses {target}.")
+    else:
+        print(f"Claude Desktop now uses {target}.")
+        if result.backup_dir:
+            print(f"Backup of the previous files: {result.backup_dir}")
+        if result.restarted:
+            print("Claude Desktop was restarted.")
+        elif not result.was_running:
+            print("Open Claude Desktop to use it.")
+    for note in result.notes:
+        print(note)
     return 0
 
 
@@ -295,7 +339,7 @@ def _json_command(args):
     if args.command == "off":
         return api.off().to_dict()
     if args.command == "prepare-uninstall":
-        return api.prepare_uninstall().to_dict()
+        return api.prepare_uninstall(restart=args.restart).to_dict()
     if args.command == "logout":
         return api.logout().to_dict()
     if args.command == "config":
@@ -303,7 +347,14 @@ def _json_command(args):
             api.write_config_template()
         return api.config().to_dict()
     if args.command == "desktop":
-        return api.desktop(out=args.out).to_dict()
+        action = args.desktop_command or "status"
+        if action == "export":
+            return api.desktop_export(out=args.out).to_dict()
+        if action == "status":
+            return api.desktop_status().to_full_dict()
+        if action == "on":
+            return api.desktop_on(restart=args.restart).to_dict()
+        return api.desktop_off(restart=args.restart).to_dict()
     raise AssertionError(args.command)
 
 
@@ -338,12 +389,21 @@ def _parser():
         action="store_true",
         help="store the sign-in in a private file if the OS credential store is unavailable",
     )
-    for name in ("token", "on", "off", "status", "logout", "prepare-uninstall"):
+    for name in ("token", "on", "off", "status", "logout"):
         sub.add_parser(name)
+    restart_help = "quit Claude Desktop first if it is running, and reopen it after"
+    uninstall = sub.add_parser("prepare-uninstall")
+    uninstall.add_argument("--restart", action="store_true", help=restart_help)
     config = sub.add_parser("config")
     config.add_argument("--init", action="store_true", help="create config.toml")
-    desktop = sub.add_parser("desktop", help="write the Claude Desktop gateway profile")
-    desktop.add_argument("--out", metavar="PATH", help="where to write the profile JSON")
+    desktop = sub.add_parser("desktop", help="Claude Desktop: Claude Pro or the CSU AI Gateway")
+    dsub = desktop.add_subparsers(dest="desktop_command")
+    dsub.add_parser("status", help="which mode Claude Desktop uses")
+    for name, text in (("on", "use the CSU AI Gateway"), ("off", "use Claude Pro")):
+        p = dsub.add_parser(name, help=text)
+        p.add_argument("--restart", action="store_true", help=restart_help)
+    export = dsub.add_parser("export", help="write the profile for manual import")
+    export.add_argument("--out", metavar="PATH", help="where to write the profile JSON")
     return parser
 
 
@@ -376,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
             "logout": cmd_logout,
             "config": lambda: cmd_config(args),
             "desktop": lambda: cmd_desktop(args),
-            "prepare-uninstall": cmd_prepare_uninstall,
+            "prepare-uninstall": lambda: cmd_prepare_uninstall(args),
         }
         return handlers[args.command]()
     except CsuAiError as exc:

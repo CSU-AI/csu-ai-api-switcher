@@ -231,16 +231,54 @@ pub fn run_json(cli: &Cli, args: &[&str]) -> Value {
         return internal(reason.clone());
     }
     if let Cli::Mock { dir } = cli {
-        let name = format!("{}.json", args.first().copied().unwrap_or("status"));
-        return match std::fs::read(dir.join(&name)) {
-            Ok(b) => parse_envelope(&b, b"", Some(0)),
-            Err(e) => internal(format!("mock fixture {name}: {e}")),
-        };
+        return run_mock(dir, args);
     }
     match cli.command(args).output() {
         Ok(out) => parse_envelope(&out.stdout, &out.stderr, out.status.code()),
         Err(e) => internal(format!("could not start csu-ai ({}): {e}", cli.describe())),
     }
+}
+
+/// Claude Desktop mode the mock CLI pretends to have set ("pro" / "gateway"),
+/// so a click-through of the switch shows the new state.
+static MOCK_DESKTOP_MODE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Fixture name: `<command>.json`, or `desktop-<sub>.json` for `desktop <sub>`.
+pub fn mock_fixture_name(args: &[&str]) -> String {
+    match args {
+        ["desktop", sub, ..] if !sub.starts_with("--") => format!("desktop-{sub}.json"),
+        [first, ..] => format!("{first}.json"),
+        [] => "status.json".into(),
+    }
+}
+
+fn run_mock(dir: &Path, args: &[&str]) -> Value {
+    let name = mock_fixture_name(args);
+    let mut v = match std::fs::read(dir.join(&name)) {
+        Ok(b) => parse_envelope(&b, b"", Some(0)),
+        Err(e) => return internal(format!("mock fixture {name}: {e}")),
+    };
+    if v["ok"] != true {
+        return v;
+    }
+    let mut mode = MOCK_DESKTOP_MODE.lock().unwrap();
+    match name.as_str() {
+        "desktop-on.json" | "desktop-off.json" => {
+            *mode = v["data"]["mode"].as_str().map(str::to_string);
+        }
+        "prepare-uninstall.json" => *mode = Some("pro".into()),
+        _ => {}
+    }
+    let target = match name.as_str() {
+        "status.json" => v["data"].get_mut("claude_desktop"),
+        "desktop-status.json" => v.get_mut("data"),
+        _ => None,
+    };
+    if let (Some(d), Some(m)) = (target, mode.as_deref()) {
+        d["mode"] = Value::from(m);
+        d["our_profile_applied"] = Value::from(m == "gateway");
+    }
+    v
 }
 
 /// Run `csu-ai --json login [--device-code]`, calling `emit` for each NDJSON
@@ -383,12 +421,34 @@ mod tests {
     }
 
     #[test]
-    fn fixture_desktop_parses() {
+    fn fixture_desktop_export_parses() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
-        let v = run_json(&Cli::Mock { dir }, &["desktop", "--out", "/tmp/x.json"]);
+        let v = run_json(&Cli::Mock { dir }, &["desktop", "export", "--out", "/tmp/x.json"]);
         assert_eq!(v["ok"], true);
         assert!(v["data"]["steps"].as_array().unwrap().len() >= 2);
         assert_eq!(v["data"]["desktop_installed"], false);
+    }
+
+    #[test]
+    fn mock_names_follow_desktop_subcommands() {
+        assert_eq!(mock_fixture_name(&["status"]), "status.json");
+        assert_eq!(mock_fixture_name(&["desktop", "on", "--restart"]), "desktop-on.json");
+        assert_eq!(mock_fixture_name(&["desktop", "export"]), "desktop-export.json");
+        assert_eq!(mock_fixture_name(&["prepare-uninstall", "--restart"]), "prepare-uninstall.json");
+    }
+
+    #[test]
+    fn mock_switch_changes_reported_status() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+        let cli = Cli::Mock { dir };
+        let on = run_json(&cli, &["desktop", "on", "--restart"]);
+        assert_eq!(on["data"]["mode"], "gateway");
+        let s = run_json(&cli, &["status"]);
+        assert_eq!(s["data"]["claude_desktop"]["mode"], "gateway");
+        assert_eq!(s["data"]["claude_desktop"]["our_profile_applied"], true);
+        run_json(&cli, &["desktop", "off"]);
+        let s = run_json(&cli, &["desktop", "status"]);
+        assert_eq!(s["data"]["mode"], "pro");
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::commands;
 pub struct TrayItems {
     status: MenuItem<tauri::Wry>,
     toggle: MenuItem<tauri::Wry>,
+    desktop: MenuItem<tauri::Wry>,
 }
 
 pub fn show_window(app: &AppHandle) {
@@ -24,6 +25,8 @@ pub fn show_window(app: &AppHandle) {
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "CSU AI: checking…", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Turn on for Claude Code", true, None::<&str>)?;
+    let desktop =
+        MenuItem::with_id(app, "desktop", "Claude Desktop: checking…", false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open CSU AI", true, None::<&str>)?;
     let updates = MenuItem::with_id(app, "updates", "Check for updates…", true, None::<&str>)?;
     let off_quit = MenuItem::with_id(app, "off_quit", "Turn off and quit", true, None::<&str>)?;
@@ -32,7 +35,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &toggle, &sep1, &open, &updates, &sep2, &off_quit, &quit],
+        &[&status, &toggle, &desktop, &sep1, &open, &updates, &sep2, &off_quit, &quit],
     )?;
 
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
@@ -49,6 +52,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 show_window(app);
                 let _ = app.emit("tray://check-updates", ());
             }
+            // The window runs the switch: it asks before restarting a running Claude Desktop.
+            "desktop" => {
+                show_window(app);
+                let _ = app.emit("tray://desktop-toggle", ());
+            }
             "toggle" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -64,7 +72,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             "off_quit" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let r = commands::prepare_uninstall(app.clone()).await;
+                    let r = commands::prepare_uninstall(app.clone(), None).await;
                     eprintln!("[csu-ai] turn off and quit: {r}");
                     app.exit(0);
                 });
@@ -87,7 +95,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    app.manage(TrayItems { status, toggle });
+    app.manage(TrayItems { status, toggle, desktop });
     Ok(())
 }
 
@@ -121,6 +129,22 @@ pub fn status_line(v: &Value) -> String {
     }
 }
 
+/// Tray item for the Claude Desktop switch: (label, enabled).
+pub fn desktop_item(v: &Value) -> (String, bool) {
+    if v["ok"] != true {
+        return ("Claude Desktop: status unavailable".into(), false);
+    }
+    let d = &v["data"]["claude_desktop"];
+    if d["installed"] == false {
+        return ("Claude Desktop: not installed".into(), false);
+    }
+    match d["mode"].as_str() {
+        Some("gateway") => ("Claude Desktop: switch to Claude Pro".into(), true),
+        Some("pro") | Some("other") => ("Claude Desktop: switch to CSU Gateway".into(), true),
+        _ => ("Claude Desktop: open CSU AI to set up".into(), true),
+    }
+}
+
 pub fn update_from_status(app: &AppHandle, v: &Value) {
     let Some(items) = app.try_state::<TrayItems>() else { return };
     let _ = items.status.set_text(status_line(v));
@@ -129,6 +153,9 @@ pub fn update_from_status(app: &AppHandle, v: &Value) {
     } else {
         "Turn on for Claude Code"
     });
+    let (label, enabled) = desktop_item(v);
+    let _ = items.desktop.set_text(label);
+    let _ = items.desktop.set_enabled(enabled);
     if let Some(t) = app.tray_by_id("main") {
         let _ = t.set_tooltip(Some(status_line(v)));
     }
@@ -150,6 +177,17 @@ mod tests {
     fn line_off_signed_out() {
         let v = json!({"ok": true, "data": {"mode": "personal", "signed_in": false, "gateway": null}});
         assert_eq!(status_line(&v), "CSU AI: off — not signed in");
+    }
+
+    #[test]
+    fn desktop_item_labels() {
+        let s = |mode: &str| json!({"ok": true, "data": {"claude_desktop": {"installed": true, "mode": mode}}});
+        assert_eq!(desktop_item(&s("gateway")), ("Claude Desktop: switch to Claude Pro".into(), true));
+        assert_eq!(desktop_item(&s("pro")), ("Claude Desktop: switch to CSU Gateway".into(), true));
+        assert_eq!(desktop_item(&s("other")).0, "Claude Desktop: switch to CSU Gateway");
+        let missing = json!({"ok": true, "data": {"claude_desktop": {"installed": false, "mode": "pro"}}});
+        assert!(!desktop_item(&missing).1);
+        assert!(!desktop_item(&json!({"ok": false})).1);
     }
 
     #[test]

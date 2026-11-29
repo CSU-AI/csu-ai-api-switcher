@@ -53,6 +53,7 @@ pub fn run() {
             commands::logout,
             commands::prepare_uninstall,
             commands::desktop_profile,
+            commands::desktop_switch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CSU AI");

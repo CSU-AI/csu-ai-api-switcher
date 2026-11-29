@@ -20,6 +20,11 @@
 
       <div id="error-banner" class="banner banner-error" hidden></div>
 
+      <section class="card balance" id="balance-card" aria-live="polite">
+        <div class="label">CSU AI balance</div>
+        <div id="budget" class="balance-value">—</div>
+      </section>
+
       <section class="card" id="account-card">
         <h2><span class="step" id="step-1">1</span> Sign in with your CSU account</h2>
         <div class="row">
@@ -29,12 +34,6 @@
           </div>
           <button id="sign-in" class="btn">Sign in</button>
           <button id="sign-out" class="btn btn-ghost" hidden>Sign out</button>
-        </div>
-        <div class="row">
-          <div>
-            <div class="label">Budget</div>
-            <div id="budget" class="value">—</div>
-          </div>
         </div>
         <div id="device-code" class="device-code" hidden>
           <div>Go to <a id="device-uri" href="#">the sign-in page</a> and enter:</div>
@@ -49,24 +48,40 @@
       </section>
 
       <section class="card headline" id="panel-desktop">
-        <h2><span class="step">2</span> Set up Claude Desktop</h2>
-        <div class="hint">Claude Desktop can use your CSU budget through CSU's AI gateway. Create a profile, then import it in Claude Desktop.</div>
-        <div id="desktop-error" class="inline-error" role="alert" hidden></div>
-        <button id="desktop-create" class="btn btn-big">Create Claude Desktop profile</button>
-        <button id="desktop-save-as" class="linkish">Save the profile somewhere else…</button>
-        <div id="desktop-result" hidden>
-          <div class="label">Saved to</div>
-          <div id="desktop-path" class="value path"></div>
-          <ol id="desktop-steps" class="steps"></ol>
-          <div class="row actions">
-            <button id="desktop-reveal" class="btn btn-small btn-ghost">Show file</button>
-            <button id="desktop-docs" class="btn btn-small btn-ghost">Open import instructions</button>
-          </div>
+        <h2><span class="step" id="step-2">2</span> Claude Desktop</h2>
+        <div class="segmented" role="radiogroup" aria-label="Claude Desktop uses">
+          <button id="desktop-pro" class="seg" role="radio" aria-checked="false">Claude Pro</button>
+          <button id="desktop-gateway" class="seg" role="radio" aria-checked="false">CSU Gateway</button>
+        </div>
+        <div class="hint" id="desktop-hint">Checking Claude Desktop…</div>
+        <div class="hint" id="desktop-restart-hint">Switching restarts Claude Desktop.</div>
+        <div id="desktop-busy" class="hint" hidden>Switching Claude Desktop…</div>
+        <div id="desktop-done" class="note" hidden></div>
+        <div id="desktop-switch-error" class="inline-error" role="alert" hidden>
+          <span id="desktop-switch-error-text"></span>
+          <button id="desktop-manual-link" class="linkish">Set up manually</button>
         </div>
         <div id="desktop-missing" class="note" hidden>
           Claude Desktop isn't installed on this computer.
           <button id="desktop-get" class="linkish">Get Claude Desktop</button>
         </div>
+        <div class="hint" id="desktop-version">Requires the latest Claude Desktop.</div>
+        <details id="desktop-manual" class="manual">
+          <summary>Advanced: set up manually</summary>
+          <div class="hint">If the switch can't change Claude Desktop, create a profile and import it in Claude Desktop yourself.</div>
+          <div id="desktop-error" class="inline-error" role="alert" hidden></div>
+          <button id="desktop-create" class="btn btn-small">Create Claude Desktop profile</button>
+          <button id="desktop-save-as" class="linkish">Save the profile somewhere else…</button>
+          <div id="desktop-result" hidden>
+            <div class="label">Saved to</div>
+            <div id="desktop-path" class="value path"></div>
+            <ol id="desktop-steps" class="steps"></ol>
+            <div class="row actions">
+              <button id="desktop-reveal" class="btn btn-small btn-ghost">Show file</button>
+              <button id="desktop-docs" class="btn btn-small btn-ghost">Open import instructions</button>
+            </div>
+          </div>
+        </details>
       </section>
 
       <section class="card" id="panel-code">
