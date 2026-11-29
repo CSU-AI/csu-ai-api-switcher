@@ -28,7 +28,19 @@ def isolated_dirs(tmp_path, monkeypatch):
         "CLAUDE_CODE_USE_FOUNDRY",
     ):
         monkeypatch.delenv(name, raising=False)
-    for key in ("TENANT_ID", "CLIENT_ID", "SCOPES", "GATEWAY_URL", "TOKEN_TYPE", "BUDGET_URL"):
+    for key in (
+        "TENANT_ID",
+        "CLIENT_ID",
+        "SCOPES",
+        "GATEWAY_URL",
+        "TOKEN_TYPE",
+        "BUDGET_URL",
+        "HAIKU_MODEL",
+        "ALLOW_PLAINTEXT_CACHE",
+        "DESKTOP_BEARER_TOKEN_TYPE",
+        "HELPER_PATH",
+        "DEFAULTS_FILE",
+    ):
         monkeypatch.delenv(f"CSU_AI_{key}", raising=False)
     monkeypatch.chdir(tmp_path)  # so project-level .claude/ lookups see nothing
     return tmp_path
