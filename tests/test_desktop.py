@@ -165,3 +165,15 @@ def test_cli_desktop_refuses_placeholders_and_writes_nothing(home, capsys):
     assert body["error"]["code"] == "not_configured"
     assert not (home / desktop.PROFILE_FILENAME).exists()
     assert os.listdir(home) == []
+
+
+def test_credential_kind_can_be_external_idp(cfg):
+    cfg.desktop_credential_kind = "external-idp"
+    assert desktop.build_profile(cfg)["inferenceCredentialKind"] == "external-idp"
+
+
+def test_bad_credential_kind_is_refused(cfg):
+    cfg.desktop_credential_kind = "password"
+    with pytest.raises(CsuAiError) as info:
+        desktop.build_profile(cfg)
+    assert info.value.code == "not_configured"

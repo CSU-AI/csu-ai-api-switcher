@@ -73,6 +73,11 @@ allow_plaintext_cache = false
 # Token Claude Desktop sends to the gateway after its own CSU sign-in
 # (`csu-ai desktop`): "access_token" or "id_token".
 desktop_bearer_token_type = "access_token"
+
+# How Claude Desktop signs in: "interactive" (read by every Desktop release;
+# newer releases show a deprecation warning) or "external-idp" (newer
+# releases only). Switch once students' Claude Desktop is up to date.
+desktop_credential_kind = "interactive"
 """
 
 
@@ -128,6 +133,7 @@ class Config:
     haiku_model: str = "claude-haiku-5-5"
     allow_plaintext_cache: bool = False
     desktop_bearer_token_type: str = "access_token"
+    desktop_credential_kind: str = "interactive"
 
     @property
     def authority(self) -> str:

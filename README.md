@@ -205,6 +205,7 @@ Settings come from three layers, lowest first:
 | `haiku_model` | Becomes `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Must be a name the gateway accepts. | `claude-haiku-5-5` |
 | `allow_plaintext_cache` | Keep the sign-in in a `0600` file instead of the OS store | `false` |
 | `desktop_bearer_token_type` | Token Claude Desktop sends to the gateway: `access_token` or `id_token` | `access_token` |
+| `desktop_credential_kind` | Claude Desktop sign-in kind: `interactive` (all Desktop releases; newer ones show a deprecation warning) or `external-idp` (newer releases only) | `interactive` |
 
 All "REPLACE" values must be set before `login`, `on` or `desktop` will run.
 

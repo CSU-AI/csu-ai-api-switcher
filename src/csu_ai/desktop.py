@@ -29,6 +29,9 @@ DOCS_URL = (
     "#set-up-a-device-without-mdm"
 )
 BEARER_TOKEN_TYPES = ("access_token", "id_token")
+# "interactive" + inferenceGatewayOidc is deprecated but still read as
+# "external-idp", and older Desktop releases only understand "interactive".
+CREDENTIAL_KINDS = ("interactive", "external-idp")
 
 STEPS = [
     "Open Claude Desktop and turn on Developer mode. macOS: menu bar Help > Troubleshooting > "
@@ -66,6 +69,12 @@ def build_profile(cfg: Config) -> dict[str, Any]:
             f"not {token_type!r}.",
             NOT_CONFIGURED,
         )
+    kind = cfg.desktop_credential_kind
+    if kind not in CREDENTIAL_KINDS:
+        raise CsuAiError(
+            f"desktop_credential_kind must be one of {', '.join(CREDENTIAL_KINDS)}, not {kind!r}.",
+            NOT_CONFIGURED,
+        )
     scopes = list(cfg.scopes)
     # Docs: with id_token and explicit scopes Desktop does not add offline_access,
     # so students would have to sign in again every hour.
@@ -75,7 +84,7 @@ def build_profile(cfg: Config) -> dict[str, Any]:
         "deploymentDisplayName": DISPLAY_NAME,
         "inferenceProvider": "gateway",
         "inferenceGatewayBaseUrl": gateway_base_url(cfg.gateway_url),
-        "inferenceCredentialKind": "interactive",
+        "inferenceCredentialKind": kind,
         "inferenceGatewayOidc": {
             "clientId": cfg.client_id,
             "issuer": f"https://login.microsoftonline.com/{cfg.tenant_id}/v2.0",
