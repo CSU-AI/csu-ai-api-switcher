@@ -74,9 +74,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/REPLACE_OWNER/csu-ai-api-switcher/releases/latest/download/latest.json"
+        "https://github.com/CSU-AI/csu-ai-api-switcher/releases/latest/download/latest.json"
       ],
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "pubkey": "TODO(release): replace with the public key from `pnpm tauri signer generate` (docs/releasing.md); REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
       "windows": { "installMode": "passive" }
     }
   }
