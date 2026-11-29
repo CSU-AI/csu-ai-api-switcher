@@ -18,8 +18,10 @@ not parse.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from csu_ai.config import Config, state_file
-from csu_ai.errors import CsuAiError
+from csu_ai.errors import SETTINGS_CONFLICT, TRANSIENT_PATH, CsuAiError
 
 Path_ = tuple[str, ...]
 
@@ -89,10 +91,13 @@ def read_settings(path: Path) -> SettingsFile:
     except json.JSONDecodeError as exc:
         raise CsuAiError(
             f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno}: {exc.msg}). "
-            "Nothing was changed. Fix the file, then try again."
+            "Nothing was changed. Fix the file, then try again.",
+            SETTINGS_CONFLICT,
         ) from exc
     if not isinstance(data, dict):
-        raise CsuAiError(f"{path} does not contain a JSON object. Nothing was changed.")
+        raise CsuAiError(
+            f"{path} does not contain a JSON object. Nothing was changed.", SETTINGS_CONFLICT
+        )
     return SettingsFile(
         path,
         data,
@@ -175,13 +180,23 @@ def _delete(data: dict, path: Path_) -> None:
 # --------------------------------------------------------------------------
 
 
+HELPER_PATH_ENV = "CSU_AI_HELPER_PATH"
+_MEI_DIR = re.compile(r"^_MEI\d+$")
+
+
 def helper_executable() -> list[str]:
     """Absolute command to run this program, as an argv list.
 
     Claude Code (especially from VS Code) may start with a thin PATH, so we
-    store absolute paths. Order: the script we were started as, then PATH,
-    then `python -m csu_ai` with this interpreter.
+    store absolute paths. Order: CSU_AI_HELPER_PATH (set by the desktop app),
+    the frozen executable, the script we were started as, then PATH, then
+    `python -m csu_ai` with this interpreter.
     """
+    override = os.environ.get(HELPER_PATH_ENV)
+    if override:
+        return [override]
+    if getattr(sys, "frozen", False):
+        return [sys.executable]  # `-m csu_ai` does not work inside a frozen build
     argv0 = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
     if argv0 and argv0.stem.lower() == "csu-ai" and argv0.exists():
         return [os.path.abspath(argv0)]
@@ -191,6 +206,53 @@ def helper_executable() -> list[str]:
     return [sys.executable, "-m", "csu_ai"]
 
 
+def _under(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root).rstrip("/\\")
+    return path == root or path.startswith(root + os.sep) or path.startswith(root + "/")
+
+
+def transient_reason(path: str) -> str | None:
+    """Why `path` would stop working later (disk image, AppImage mount, temp dir), or None."""
+    candidates = {path}
+    with contextlib.suppress(OSError, ValueError):
+        candidates.add(os.path.realpath(path))
+    temp_roots = {tempfile.gettempdir()}
+    with contextlib.suppress(OSError, ValueError):
+        temp_roots.add(os.path.realpath(tempfile.gettempdir()))
+    for candidate in candidates:
+        unixish = candidate.replace("\\", "/")
+        if unixish.startswith("/Volumes/"):
+            return "it is on a mounted disk image or external volume (/Volumes)"
+        if unixish.startswith("/tmp/.mount_") or "/tmp/.mount_" in unixish:
+            return "it is inside a running AppImage mount"
+        if "/AppTranslocation/" in unixish:
+            return "macOS is running the app from a temporary copy (App Translocation)"
+        parts = re.split(r"[\\/]", candidate)
+        if any(_MEI_DIR.match(part) for part in parts):
+            return "it is inside a PyInstaller temporary unpack folder"
+        if any(_under(candidate, root) for root in temp_roots):
+            return "it is in the system temporary folder"
+    return None
+
+
+def check_helper_path(exe: list[str]) -> None:
+    """Refuse a helper that will vanish (DMG, AppImage, temp dir). Raises transient_path."""
+    path = exe[0]
+    if not os.path.isabs(path):
+        raise CsuAiError(
+            f"The helper path must be absolute, not {path!r}. Set {HELPER_PATH_ENV} to the "
+            "full path of csu-ai.",
+            TRANSIENT_PATH,
+        )
+    reason = transient_reason(path)
+    if reason:
+        raise CsuAiError(
+            f"Not turning on: the helper {path} would stop working later because {reason}. "
+            "Move the app to Applications (or install it), then try again.",
+            TRANSIENT_PATH,
+        )
+
+
 def shell_command(argv: list[str]) -> str:
     """Join argv into one string the system shell (sh, or cmd on Windows) will split back."""
     if sys.platform.startswith("win"):
@@ -198,9 +260,50 @@ def shell_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def desired_values(cfg: Config, haiku_model: str | None = None) -> dict[Path_, Any]:
+def _split_command(command: str) -> list[str] | None:
+    """argv of a shell command string, for POSIX sh or Windows cmd quoting. None if unparsable."""
+    try:
+        if sys.platform.startswith("win"):
+            return [part.strip('"') for part in shlex.split(command, posix=False)]
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def _same_command(a: object, b: object) -> bool:
+    if a == b:
+        return True
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    split_a, split_b = _split_command(a), _split_command(b)
+    return split_a is not None and split_a == split_b
+
+
+def same_value(current: object, added: object) -> bool:
+    """Is `current` the value `on` wrote? Commands match quoted or unquoted.
+
+    A helper path with spaces is written quoted ('/Applications/CSU AI.app/…'
+    on macOS, "C:\\…\\CSU AI\\csu-ai.exe" on Windows). A tool that rewrote the
+    file with other but equivalent quoting must still count as ours, so
+    `off`, `status` and a repointing `on` recognise it.
+    """
+    if current == added:
+        return True
+    if isinstance(current, dict) and isinstance(added, dict):
+        if set(current) != set(added):
+            return False
+        return all(
+            _same_command(current[k], added[k]) if k == "command" else current[k] == added[k]
+            for k in added
+        )
+    return _same_command(current, added)
+
+
+def desired_values(
+    cfg: Config, haiku_model: str | None = None, exe: list[str] | None = None
+) -> dict[Path_, Any]:
     """What `on` writes. haiku_model (the gateway's Haiku) wins over the configured name."""
-    exe = helper_executable()
+    exe = exe or helper_executable()
     values: dict[Path_, Any] = {
         API_KEY_HELPER: shell_command([*exe, "token"]),
         BASE_URL: cfg.gateway_url.rstrip("/"),
@@ -224,7 +327,9 @@ def load_state() -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise CsuAiError(f"Cannot read {path}: {exc}. Delete it to start over.") from exc
+        raise CsuAiError(
+            f"Cannot read {path}: {exc}. Delete it to start over.", SETTINGS_CONFLICT
+        ) from exc
     return data if isinstance(data, dict) and "entries" in data else None
 
 
@@ -251,27 +356,42 @@ class ChangeReport:
     backup: Path | None = None
     changed: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Whether settings.json now differs from before (`changed` lists every key touched).
+    settings_changed: bool = False
 
 
-def turn_on(cfg: Config, settings_path: Path, haiku_model: str | None = None) -> ChangeReport:
-    """Point Claude Code at the CSU gateway: URL and credential together."""
+def turn_on(
+    cfg: Config,
+    settings_path: Path,
+    haiku_model: str | None = None,
+    scan_cwd: bool = True,
+) -> ChangeReport:
+    """Point Claude Code at the CSU gateway: URL and credential together.
+
+    Running it again while on repoints the helper (for example after the app
+    moved) and keeps the original pre-CSU values, so `off` still restores them.
+    """
+    exe = helper_executable()
+    check_helper_path(exe)
     settings = read_settings(settings_path)  # refuses invalid JSON before anything changes
     state = load_state()
     previous_same_file = state is not None and state.get("settings_path") == str(settings_path)
     if state is not None and not previous_same_file:
         raise CsuAiError(
             f"csu-ai is already on for {state.get('settings_path')}. "
-            "Run `csu-ai off` there first (unset CLAUDE_CONFIG_DIR changes if needed)."
+            "Run `csu-ai off` there first (unset CLAUDE_CONFIG_DIR changes if needed).",
+            SETTINGS_CONFLICT,
         )
 
     report = ChangeReport()
     report.backup = make_backup(settings_path)
     env_existed = isinstance(settings.data.get("env"), dict)
     entries = []
-    for path, value in desired_values(cfg, haiku_model).items():
+    before = json.dumps(settings.data, sort_keys=True)
+    for path, value in desired_values(cfg, haiku_model, exe).items():
         current = _get(settings.data, path)
         old = _entry_for(path, state) if previous_same_file else None
-        if old is not None and current == old["added"]:
+        if old is not None and same_value(current, old["added"]):
             # Running `on` again: keep the original prior value, not our own.
             had_prior, prior = old["had_prior"], old.get("prior")
         else:
@@ -291,11 +411,13 @@ def turn_on(cfg: Config, settings_path: Path, haiku_model: str | None = None) ->
             "created_file": created_file,
             "created_env": created_env,
             "applied_at": datetime.now().isoformat(timespec="seconds"),
+            "helper": exe,
             "entries": entries,
         }
     )
+    report.settings_changed = json.dumps(settings.data, sort_keys=True) != before
     write_settings(settings)
-    report.notes.extend(find_conflicts(settings.data))
+    report.notes.extend(find_conflicts(settings.data, scan_cwd=scan_cwd))
     return report
 
 
@@ -341,12 +463,13 @@ def turn_off(settings_path: Path | None = None) -> ChangeReport:
         path = tuple(entry["path"])
         name = ".".join(path)
         current = _get(settings.data, path)
-        if current == entry["added"]:
+        if same_value(current, entry["added"]):
             if entry["had_prior"]:
                 _set(settings.data, path, entry["prior"])
             else:
                 _delete(settings.data, path)
             report.changed.append(name)
+            report.settings_changed = True
         elif current is not _MISSING:
             report.notes.append(f"Left {name} alone: it was changed after csu-ai on.")
 
@@ -379,7 +502,7 @@ def detect_mode(settings_path: Path) -> str:
     present = []
     for entry in state["entries"]:
         if tuple(entry["path"]) in (API_KEY_HELPER, BASE_URL):
-            present.append(_get(data, tuple(entry["path"])) == entry["added"])
+            present.append(same_value(_get(data, tuple(entry["path"])), entry["added"]))
     if present and all(present):
         return MODE_CSU
     if any(present):
@@ -387,8 +510,28 @@ def detect_mode(settings_path: Path) -> str:
     return MODE_PERSONAL
 
 
-def find_conflicts(user_settings: dict, project_dir: Path | None = None) -> list[str]:
-    """Things that would make Claude Code ignore or bypass the CSU credential."""
+def helper_path(settings_path: Path) -> str | None:
+    """The helper path `on` recorded, exactly as given, if CSU mode is on. Else None."""
+    if detect_mode(settings_path) != MODE_CSU:
+        return None
+    try:
+        state = load_state()
+    except CsuAiError:
+        return None
+    helper = (state or {}).get("helper")
+    if isinstance(helper, list) and helper and isinstance(helper[0], str):
+        return helper[0]
+    return None
+
+
+def find_conflicts(
+    user_settings: dict, project_dir: Path | None = None, scan_cwd: bool = True
+) -> list[str]:
+    """Things that would make Claude Code ignore or bypass the CSU credential.
+
+    Project settings are checked in project_dir, else in the current folder
+    unless scan_cwd is False (the desktop app's cwd means nothing).
+    """
     notes: list[str] = []
     for name in OUTRANKING_ENV:
         if os.environ.get(name):
@@ -403,7 +546,9 @@ def find_conflicts(user_settings: dict, project_dir: Path | None = None) -> list
     for name in PROVIDER_ENV:
         if os.environ.get(name):
             notes.append(f"{name} is set in your shell and sends traffic to a cloud provider.")
-    base = project_dir or Path.cwd()
+    base = project_dir or (Path.cwd() if scan_cwd else None)
+    if base is None:
+        return notes
     for filename in ("settings.json", "settings.local.json"):
         project_file = base / ".claude" / filename
         if not project_file.is_file():

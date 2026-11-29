@@ -12,3 +12,11 @@ config.toml
 msal_cache.bin*
 state.json
 balance_cache.json
+
+# desktop app (Tauri)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/csu-ai-cli/*
+!desktop/src-tauri/resources/csu-ai-cli/.gitkeep

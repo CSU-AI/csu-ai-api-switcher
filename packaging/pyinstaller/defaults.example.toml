@@ -1,0 +1,11 @@
+# Release defaults baked into the frozen sidecar:
+#   python packaging/pyinstaller/build_sidecar.py --defaults defaults.toml
+# Same keys as config.toml. Lowest precedence: a student's config.toml and
+# CSU_AI_* environment variables still override these. Public values only.
+
+tenant_id = "REPLACE-WITH-TENANT-ID"
+client_id = "REPLACE-WITH-CLIENT-ID"
+scopes = ["api://REPLACE-WITH-CLIENT-ID/access_as_user"]
+gateway_url = "https://REPLACE-WITH-GATEWAY-HOST"
+haiku_model = "claude-haiku-5-5"
+desktop_bearer_token_type = "access_token"

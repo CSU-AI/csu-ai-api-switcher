@@ -8,8 +8,15 @@ Everything the helper writes lives in one per-user directory:
 
 Set CSU_AI_CONFIG_DIR to use a different directory (tests do this).
 
-Settings come from `config.toml` in that directory. Environment variables
-named CSU_AI_<KEY> override the file, for example CSU_AI_GATEWAY_URL.
+Settings come from three layers, lowest precedence first:
+
+    defaults.toml   baked into release builds (next to the frozen executable or
+                    in sys._MEIPASS), or the file named by CSU_AI_DEFAULTS_FILE
+    config.toml     in the directory above
+    CSU_AI_<KEY>    environment variables, for example CSU_AI_GATEWAY_URL
+
+A config.toml value that still holds a REPLACE placeholder counts as unset, so
+the template written by `config --init` cannot hide the release defaults.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from csu_ai.errors import CsuAiError
+from csu_ai.errors import NOT_CONFIGURED, SETTINGS_CONFLICT, CsuAiError
 
 PLACEHOLDER_MARK = "REPLACE"
 
@@ -62,6 +69,15 @@ haiku_model = "claude-haiku-5-5"
 # Only for machines where the credential store is unavailable (some Linux).
 # `csu-ai login --allow-plaintext-cache` sets this for you.
 allow_plaintext_cache = false
+
+# Token Claude Desktop sends to the gateway after its own CSU sign-in
+# (`csu-ai desktop`): "access_token" or "id_token".
+desktop_bearer_token_type = "access_token"
+
+# How Claude Desktop signs in: "interactive" (read by every Desktop release;
+# newer releases show a deprecation warning) or "external-idp" (newer
+# releases only). Switch once students' Claude Desktop is up to date.
+desktop_credential_kind = "interactive"
 """
 
 
@@ -116,6 +132,8 @@ class Config:
     budget_url: str = ""
     haiku_model: str = "claude-haiku-5-5"
     allow_plaintext_cache: bool = False
+    desktop_bearer_token_type: str = "access_token"
+    desktop_credential_kind: str = "interactive"
 
     @property
     def authority(self) -> str:
@@ -141,7 +159,8 @@ class Config:
             raise CsuAiError(
                 f"Not configured yet: {', '.join(bad)}. "
                 f"Run `csu-ai config` to see where the config file lives, "
-                f"or set CSU_AI_{bad[0].upper()}."
+                f"or set CSU_AI_{bad[0].upper()}.",
+                NOT_CONFIGURED,
             )
 
 
@@ -168,48 +187,124 @@ def validate(cfg: Config) -> None:
     if PLACEHOLDER_MARK not in cfg.tenant_id and not GUID.match(cfg.tenant_id):
         raise CsuAiError(
             f"tenant_id must be the tenant's GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), "
-            f"not {cfg.tenant_id!r}."
+            f"not {cfg.tenant_id!r}.",
+            NOT_CONFIGURED,
         )
     if cfg.token_type not in TOKEN_TYPES:
         raise CsuAiError(
-            f"token_type must be one of {', '.join(TOKEN_TYPES)}, not {cfg.token_type!r}."
+            f"token_type must be one of {', '.join(TOKEN_TYPES)}, not {cfg.token_type!r}.",
+            NOT_CONFIGURED,
         )
     reserved = [s for s in cfg.scopes if s.lower() in RESERVED_SCOPES]
     if reserved:
         raise CsuAiError(
             f"Remove {', '.join(reserved)} from scopes. MSAL adds openid, profile and "
-            "offline_access by itself."
+            "offline_access by itself.",
+            NOT_CONFIGURED,
         )
 
 
-def load_config() -> Config:
-    """Read config.toml (if present), then apply CSU_AI_* environment overrides."""
+DEFAULTS_NAME = "defaults.toml"
+
+SOURCE_BUILTIN = "builtin"
+SOURCE_DEFAULTS = "defaults"
+SOURCE_FILE = "config.toml"
+SOURCE_ENV = "env"
+
+
+def defaults_file() -> Path | None:
+    """The release defaults file, or None in a dev checkout.
+
+    CSU_AI_DEFAULTS_FILE wins. Otherwise, only in a frozen (PyInstaller) build,
+    look next to the executable, then in sys._MEIPASS (onedir's _internal/).
+    """
+    override = os.environ.get("CSU_AI_DEFAULTS_FILE")
+    if override:
+        return Path(override)
+    if not getattr(sys, "frozen", False):
+        return None
+    candidates = [Path(sys.executable).parent / DEFAULTS_NAME]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / DEFAULTS_NAME)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _read_toml(path: Path) -> dict[str, object]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as exc:
+        raise CsuAiError(f"Cannot read {path}: {exc}", NOT_CONFIGURED) from exc
+
+
+def _is_placeholder(raw: object) -> bool:
+    """True for template placeholders and empty strings: both mean "not set here"."""
+    if isinstance(raw, str):
+        return not raw or PLACEHOLDER_MARK in raw
+    if isinstance(raw, list):
+        return any(isinstance(item, str) and PLACEHOLDER_MARK in item for item in raw)
+    return False
+
+
+def load_config_with_sources() -> tuple[Config, dict[str, str]]:
+    """Merge defaults.toml < config.toml < CSU_AI_* env. Also says where each key came from."""
     cfg = Config()
+    sources = {f.name: SOURCE_BUILTIN for f in fields(cfg)}
+    layers: list[tuple[str, dict[str, object]]] = []
+    defaults = defaults_file()
+    if defaults is not None and defaults.is_file():
+        layers.append((SOURCE_DEFAULTS, _read_toml(defaults)))
     path = config_file()
-    values: dict[str, object] = {}
     if path.exists():
-        try:
-            values = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, OSError) as exc:
-            raise CsuAiError(f"Cannot read {path}: {exc}") from exc
+        user = _read_toml(path)
+        # The template's placeholders must not outrank real release defaults.
+        layers.append((SOURCE_FILE, {k: v for k, v in user.items() if not _is_placeholder(v)}))
     for f in fields(cfg):
-        raw = values.get(f.name)
+        for source, values in layers:
+            raw = values.get(f.name)
+            if raw is not None:
+                setattr(cfg, f.name, _coerce(f.name, raw, getattr(cfg, f.name)))
+                sources[f.name] = source
         env = os.environ.get(f"CSU_AI_{f.name.upper()}")
         if env is not None:
-            raw = env
-        if raw is not None:
-            setattr(cfg, f.name, _coerce(f.name, raw, getattr(cfg, f.name)))
+            setattr(cfg, f.name, _coerce(f.name, env, getattr(cfg, f.name)))
+            sources[f.name] = SOURCE_ENV
     validate(cfg)
-    return cfg
+    return cfg, sources
+
+
+def load_config() -> Config:
+    """Read defaults.toml and config.toml (if present), then apply CSU_AI_* overrides."""
+    return load_config_with_sources()[0]
+
+
+def _commented_template() -> str:
+    """The template with every setting commented out, for builds that ship defaults."""
+    lines = []
+    for line in CONFIG_TEMPLATE.splitlines():
+        if re.match(r"^[a-z_]+\s*=", line):
+            line = "# " + line
+        lines.append(line)
+    header = "# This build ships CSU's settings. Uncomment a line only to override it.\n"
+    return header + "\n".join(lines) + "\n"
 
 
 def write_template(force: bool = False) -> Path:
-    """Create config.toml from the template. Refuses to overwrite unless forced."""
+    """Create config.toml from the template. Refuses to overwrite unless forced.
+
+    When a defaults.toml is in use, every setting is written commented out so the
+    file does not pin the template values over the release defaults.
+    """
     path = config_file()
     if path.exists() and not force:
-        raise CsuAiError(f"{path} already exists. Edit it directly.")
+        raise CsuAiError(f"{path} already exists. Edit it directly.", SETTINGS_CONFLICT)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+    defaults = defaults_file()
+    text = _commented_template() if defaults is not None and defaults.is_file() else CONFIG_TEMPLATE
+    path.write_text(text, encoding="utf-8")
     return path
 
 

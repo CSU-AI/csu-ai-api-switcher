@@ -106,6 +106,7 @@ def test_missing_credential_store_fails_clearly_instead_of_writing_plaintext(
 
     monkeypatch.setattr(auth.sys, "platform", "linux")
     monkeypatch.setattr(msal_extensions, "LibsecretPersistence", no_libsecret)
+    monkeypatch.setattr(auth, "SecretStoragePersistence", no_libsecret)  # no keyring either
     assert cli.main(["token"]) == 1
     err = capsys.readouterr().err
     assert "--allow-plaintext-cache" in err

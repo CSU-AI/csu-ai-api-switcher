@@ -1,7 +1,10 @@
-"""Command line entry point: `csu-ai <command>`.
+"""Command line entry point: `csu-ai [--json] <command>`.
 
 `token` and `statusline` run inside Claude Code on a timer, so they are handled
 before argparse is even imported and import only what they need.
+
+`--json` (docs/cli-json-contract.md) is for the desktop app: stdout carries one
+JSON object (NDJSON for `login`), everything else goes to stderr.
 """
 
 from __future__ import annotations
@@ -10,15 +13,19 @@ import contextlib
 import sys
 
 USAGE = """\
-usage: csu-ai <command>
+csu-ai [--json] <command>
 
-  login      sign in with CSU Entra (browser; --device-code if no browser)
-  token      print a token for Claude Code's apiKeyHelper (used by `on`)
-  on         switch Claude Code to the CSU AI Gateway
-  off        switch back to your personal Claude login
-  status     show which mode is active and whether the gateway accepts you
-  logout     delete the stored sign-in
-  config     show the configuration (--init creates the config file)
+  login              sign in with CSU Entra (browser; --device-code if no browser)
+  token              print a token for Claude Code's apiKeyHelper (used by `on`)
+  on                 switch Claude Code to the CSU AI Gateway
+  off                switch back to your personal Claude login
+  status             show which mode is active and whether the gateway accepts you
+  logout             delete the stored sign-in
+  config             show the configuration (--init creates the config file)
+  desktop            write the Claude Desktop gateway profile and show import steps
+  prepare-uninstall  turn CSU mode off before the app is removed
+
+  --json             machine-readable output for the desktop app (not for token/statusline)
 """
 
 
@@ -34,11 +41,9 @@ def _utf8_stdout() -> None:
             stream.reconfigure(encoding="utf-8")
 
 
-def _forget_balance() -> None:
-    """Drop the cached balance so the status line re-checks right after a mode change."""
-    from csu_ai.config import balance_cache_file
-
-    balance_cache_file().unlink(missing_ok=True)
+# --------------------------------------------------------------------------
+# Hot paths (no argparse, no api module)
+# --------------------------------------------------------------------------
 
 
 def cmd_token() -> int:
@@ -61,150 +66,285 @@ def cmd_statusline() -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# Human output
+# --------------------------------------------------------------------------
+
+
 def cmd_login(args) -> int:
-    from csu_ai import auth
-    from csu_ai.config import load_config, set_config_value
+    from csu_ai import api
 
     if args.allow_plaintext_cache:
+        # Said before sign-in starts, as before the refactor.
+        from csu_ai.config import set_config_value
+
         set_config_value("allow_plaintext_cache", True)
         print("Plaintext sign-in cache enabled (allow_plaintext_cache = true in config).")
-    cfg = load_config()
-    info = auth.login(cfg, device_code=args.device_code)
-    _forget_balance()
-    who = f" as {info.username}" if info.username else ""
+    result = api.login(device_code=args.device_code)
+    who = f" as {result.username}" if result.username else ""
     print(f"Signed in{who}. Next: csu-ai on")
     return 0
 
 
 def cmd_logout() -> int:
-    from csu_ai import auth
-    from csu_ai.config import load_config
+    from csu_ai import api
 
-    removed = auth.logout(load_config())
-    _forget_balance()
-    print("Signed out." if removed else "You were not signed in.")
+    result = api.logout()
+    print("Signed out." if result.removed else "You were not signed in.")
     return 0
 
 
-def _gateway_haiku(cfg) -> str | None:
-    """The gateway's current Haiku model, or None (use the configured name). Never raises.
-
-    Uses only the stored sign-in (get_token never opens a browser). Not called from `token`.
-    """
-    from csu_ai import auth, gateway
-
-    try:
-        info = auth.get_token(cfg)
-    except Exception:  # not signed in, or credential store trouble: fall back to the config
-        return None
-    return gateway.fetch_haiku_model(cfg.gateway_url, info.token)
-
-
 def cmd_on() -> int:
-    from csu_ai import claude_settings as cs
-    from csu_ai.config import claude_settings_path, load_config
+    from csu_ai import api
 
-    cfg = load_config()
-    cfg.require_real_values("gateway_url")
-    path = claude_settings_path()
-    report = cs.turn_on(cfg, path, haiku_model=_gateway_haiku(cfg))
-    _forget_balance()
-    print(f"CSU AI Gateway is ON in {path}")
-    if report.backup:
-        print(f"Backup of the previous file: {report.backup}")
-    for note in report.notes:
+    result = api.on()
+    print(f"CSU AI Gateway is ON in {result.settings_path}")
+    if result.backup:
+        print(f"Backup of the previous file: {result.backup}")
+    for note in result.notes:
         print(f"WARNING: {note}")
     print("Not signed in yet? Run: csu-ai login")
     print("Restart any running Claude Code sessions, then run `csu-ai status`.")
     return 0
 
 
-def cmd_off() -> int:
-    from csu_ai import claude_settings as cs
-
-    report = cs.turn_off()
-    _forget_balance()
-    if report.changed:
+def _print_off(result) -> None:
+    if result.changed:
         print("CSU AI Gateway is OFF. Claude Code will use your personal login again.")
-        if report.backup:
-            print(f"Backup of the previous file: {report.backup}")
-    for note in report.notes:
+        if result.backup:
+            print(f"Backup of the previous file: {result.backup}")
+    for note in result.notes:
         print(note)
+
+
+def cmd_off() -> int:
+    from csu_ai import api
+
+    _print_off(api.off())
+    return 0
+
+
+def cmd_prepare_uninstall() -> int:
+    from csu_ai import api
+
+    result = api.off()
+    _print_off(result)
+    if not result.changed:
+        print("CSU AI Gateway is off. Nothing else to do before uninstalling.")
     return 0
 
 
 def cmd_status() -> int:
-    from csu_ai import auth, gateway
+    from csu_ai import api
     from csu_ai import claude_settings as cs
-    from csu_ai.config import claude_settings_path, load_config
-    from csu_ai.errors import CsuAiError
 
-    cfg = load_config()
-    path = claude_settings_path()
-    mode = cs.detect_mode(path)
+    result = api.status()
     labels = {
         cs.MODE_CSU: "CSU AI Gateway (csu-ai on)",
         cs.MODE_PERSONAL: "Personal (csu-ai is off)",
         cs.MODE_MIXED: "Mixed: only part of the CSU setup is in place. Run `csu-ai on` again.",
     }
-    print(f"Mode:      {labels[mode]}")
-    print(f"Settings:  {path}")
-
-    info = None
-    try:
-        info = auth.get_token(cfg)
-    except CsuAiError as exc:
-        print(f"Signed in: no ({exc})")
-    if info is not None:
-        who = f" as {info.username}" if info.username else ""
-        minutes = max(0, int(info.seconds_left() // 60))
-        print(f"Signed in: yes{who}; token valid for about {minutes} min")
-        if cfg.placeholder_keys() and "gateway_url" in cfg.placeholder_keys():
-            print("Gateway:   not configured (gateway_url is a placeholder)")
-        else:
-            result = gateway.fetch_budget(cfg.effective_budget_url, info.token, timeout=5)
-            print(f"Gateway:   {result.message}")
-            if mode == cs.MODE_CSU:
-                haiku = gateway.fetch_haiku_model(cfg.gateway_url, info.token, timeout=5)
-                # On a failed or empty lookup keep the current pin: a transient
-                # outage must not reset a good gateway Haiku to the config name.
-                new_pin = cs.refresh_haiku_pin(path, haiku) if haiku else None
-                if new_pin:
-                    print(f"Haiku:     pinned to {new_pin}. Restart Claude Code to use it.")
-
-    for note in cs.find_conflicts(_user_settings(path)):
+    print(f"Mode:      {labels[result.mode]}")
+    print(f"Settings:  {result.settings_path}")
+    if not result.signed_in:
+        print(f"Signed in: no ({result.sign_in_error})")
+    else:
+        who = f" as {result.username}" if result.username else ""
+        print(f"Signed in: yes{who}; token valid for about {result.token_minutes_left} min")
+        if result.gateway is not None:
+            print(f"Gateway:   {result.gateway.message}")
+        if result.haiku_repinned:
+            print(f"Haiku:     pinned to {result.haiku_repinned}. Restart Claude Code to use it.")
+    for note in result.conflicts:
         print(f"WARNING:   {note}")
     return 0
 
 
-def _user_settings(path) -> dict:
-    from csu_ai import claude_settings as cs
-    from csu_ai.errors import CsuAiError
-
-    try:
-        return cs.read_settings(path).data
-    except CsuAiError:
-        return {}
-
-
 def cmd_config(args) -> int:
-    from dataclasses import asdict
-
-    from csu_ai.config import config_file, load_config, write_template
+    from csu_ai import api
 
     if args.init:
-        print(f"Wrote {write_template()}")
+        print(f"Wrote {api.write_config_template()}")
         return 0
-    cfg = load_config()
-    path = config_file()
-    state = "found" if path.exists() else "not created; run: csu-ai config --init"
-    print(f"Config file: {path} ({state})")
-    for key, value in asdict(cfg).items():
+    result = api.config()
+    state = "found" if result.file_exists else "not created; run: csu-ai config --init"
+    print(f"Config file: {result.config_file} ({state})")
+    for key, value in result.values.items():
         print(f"  {key} = {value}")
-    missing = cfg.placeholder_keys()
-    if missing:
-        print(f"Still placeholders: {', '.join(missing)}")
+    if result.placeholders:
+        print(f"Still placeholders: {', '.join(result.placeholders)}")
     return 0
+
+
+def cmd_desktop(args) -> int:
+    from csu_ai import api
+
+    result = api.desktop(out=args.out)
+    print(f"Wrote the Claude Desktop profile to {result.path}")
+    if result.desktop_installed is False:
+        print("Claude Desktop does not seem to be installed here. Install it first.")
+    print("\nTo import it:")
+    for number, step in enumerate(result.steps, 1):
+        print(f"  {number}. {step}")
+    print(f"\nAnthropic's instructions: {result.docs_url}")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# JSON output
+# --------------------------------------------------------------------------
+
+
+class _JsonOut:
+    """Owns the real stdout while a --json command runs.
+
+    Anything else that writes to stdout (a library print, a browser launcher
+    child process that inherits fd 1) is sent to stderr instead, so stdout holds
+    only our JSON lines.
+    """
+
+    def __init__(self):
+        self._sink = None
+        self._saved_fd: int | None = None
+        self._redirect = None
+
+    def __enter__(self):
+        import os
+
+        sys.stdout.flush()
+        try:
+            fd = sys.stdout.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None  # in-process test capture: Python-level redirect only
+        if fd is not None:
+            self._saved_fd = os.dup(fd)
+            self._sink = os.fdopen(os.dup(fd), "w", encoding="utf-8", newline="\n")
+            sys.stderr.flush()
+            os.dup2(sys.stderr.fileno(), fd)
+        else:
+            self._sink = sys.stdout
+        self._redirect = contextlib.redirect_stdout(sys.stderr)
+        self._redirect.__enter__()
+        return self
+
+    def emit(self, obj: dict) -> None:
+        import json
+
+        self._sink.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        self._sink.flush()
+
+    def __exit__(self, *exc):
+        import os
+
+        self._redirect.__exit__(*exc)
+        if self._saved_fd is not None:
+            sys.stdout.flush()
+            os.dup2(self._saved_fd, sys.stdout.fileno())
+            os.close(self._saved_fd)
+            self._sink.close()
+        return False
+
+
+def _error_obj(exc: BaseException, cancelled_code: str = "internal") -> dict:
+    from csu_ai.errors import INTERNAL, CsuAiError
+
+    if isinstance(exc, CsuAiError):
+        return {"code": exc.code, "message": str(exc)}
+    if isinstance(exc, KeyboardInterrupt):
+        return {"code": cancelled_code, "message": "Interrupted."}
+    # The type only: the message of an unexpected error could carry anything.
+    return {"code": INTERNAL, "message": f"Unexpected error ({type(exc).__name__})."}
+
+
+def _json_login(out: _JsonOut, args) -> int:
+    from csu_ai import api
+    from csu_ai.errors import LOGIN_CANCELLED
+
+    def on_device_code(user_code: str, verification_uri: str, message: str) -> None:
+        out.emit(
+            {
+                "event": "device_code",
+                "user_code": user_code,
+                "verification_uri": verification_uri,
+                "message": message,
+            }
+        )
+
+    out.emit({"event": "started", "method": "device_code" if args.device_code else "browser"})
+    try:
+        result = api.login(
+            device_code=args.device_code,
+            allow_plaintext_cache=args.allow_plaintext_cache,
+            on_device_code=on_device_code,
+        )
+    except (Exception, KeyboardInterrupt) as exc:
+        out.emit({"event": "done", "ok": False, "error": _error_obj(exc, LOGIN_CANCELLED)})
+        return 1
+    out.emit({"event": "done", "ok": True, "username": result.username})
+    return 0
+
+
+def _json_command(args):
+    """Run one non-login command for --json and return its data object."""
+    from csu_ai import api
+
+    if args.command == "status":
+        return api.status(scan_cwd=False).to_dict()
+    if args.command == "on":
+        return api.on(scan_cwd=False).to_dict()
+    if args.command == "off":
+        return api.off().to_dict()
+    if args.command == "prepare-uninstall":
+        return api.prepare_uninstall().to_dict()
+    if args.command == "logout":
+        return api.logout().to_dict()
+    if args.command == "config":
+        if args.init:
+            api.write_config_template()
+        return api.config().to_dict()
+    if args.command == "desktop":
+        return api.desktop(out=args.out).to_dict()
+    raise AssertionError(args.command)
+
+
+def run_json(args) -> int:
+    with _JsonOut() as out:
+        if args.command == "login":
+            return _json_login(out, args)
+        try:
+            data = _json_command(args)
+        except (Exception, KeyboardInterrupt) as exc:
+            out.emit({"ok": False, "error": _error_obj(exc)})
+            return 1
+        out.emit({"ok": True, "data": data})
+        return 0
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+
+def _parser():
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="csu-ai", usage=USAGE, add_help=True)
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = parser.add_subparsers(dest="command", required=True)
+    login = sub.add_parser("login", help="sign in")
+    login.add_argument("--device-code", action="store_true", help="use device code sign-in")
+    login.add_argument(
+        "--allow-plaintext-cache",
+        action="store_true",
+        help="store the sign-in in a private file if the OS credential store is unavailable",
+    )
+    for name in ("token", "on", "off", "status", "logout", "prepare-uninstall"):
+        sub.add_parser(name)
+    config = sub.add_parser("config")
+    config.add_argument("--init", action="store_true", help="create config.toml")
+    desktop = sub.add_parser("desktop", help="write the Claude Desktop gateway profile")
+    desktop.add_argument("--out", metavar="PATH", help="where to write the profile JSON")
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -220,22 +360,12 @@ def main(argv: list[str] | None = None) -> int:
         if command == "statusline":
             return cmd_statusline()
 
-        import argparse
-
-        parser = argparse.ArgumentParser(prog="csu-ai", usage=USAGE, add_help=True)
-        sub = parser.add_subparsers(dest="command", required=True)
-        login = sub.add_parser("login", help="sign in")
-        login.add_argument("--device-code", action="store_true", help="use device code sign-in")
-        login.add_argument(
-            "--allow-plaintext-cache",
-            action="store_true",
-            help="store the sign-in in a private file if the OS credential store is unavailable",
-        )
-        for name in ("token", "on", "off", "status", "logout"):
-            sub.add_parser(name)
-        config = sub.add_parser("config")
-        config.add_argument("--init", action="store_true", help="create config.toml")
+        parser = _parser()
         args = parser.parse_args(argv)
+        if args.json:
+            if args.command == "token":
+                parser.error("token does not take --json")
+            return run_json(args)
 
         handlers = {
             "login": lambda: cmd_login(args),
@@ -245,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
             "status": cmd_status,
             "logout": cmd_logout,
             "config": lambda: cmd_config(args),
+            "desktop": lambda: cmd_desktop(args),
+            "prepare-uninstall": cmd_prepare_uninstall,
         }
         return handlers[args.command]()
     except CsuAiError as exc:

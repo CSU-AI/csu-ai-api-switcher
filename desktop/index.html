@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CSU AI</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main id="app">
+      <header class="top">
+        <h1>CSU AI</h1>
+        <span id="mode-pill" class="pill pill-unknown">Checking…</span>
+      </header>
+
+      <div id="update-banner" class="banner banner-info" hidden>
+        <span id="update-text">An update is available.</span>
+        <button id="update-install" class="btn btn-small">Install and restart</button>
+      </div>
+
+      <div id="error-banner" class="banner banner-error" hidden></div>
+
+      <section class="card" id="account-card">
+        <h2><span class="step" id="step-1">1</span> Sign in with your CSU account</h2>
+        <div class="row">
+          <div>
+            <div class="label">Account</div>
+            <div id="account-name" class="value">Not signed in</div>
+          </div>
+          <button id="sign-in" class="btn">Sign in</button>
+          <button id="sign-out" class="btn btn-ghost" hidden>Sign out</button>
+        </div>
+        <div class="row">
+          <div>
+            <div class="label">Budget</div>
+            <div id="budget" class="value">—</div>
+          </div>
+        </div>
+        <div id="device-code" class="device-code" hidden>
+          <div>Go to <a id="device-uri" href="#">the sign-in page</a> and enter:</div>
+          <code id="device-user-code"></code>
+          <button id="device-copy" class="btn btn-small btn-ghost">Copy code</button>
+        </div>
+        <div id="login-actions" class="login-actions" hidden>
+          <span id="login-status">Waiting for sign-in in your browser…</span>
+          <button id="login-cancel" class="btn btn-small btn-ghost">Cancel</button>
+        </div>
+        <button id="use-device-code" class="linkish">Browser didn't open? Use a code instead</button>
+      </section>
+
+      <section class="card headline" id="panel-desktop">
+        <h2><span class="step">2</span> Set up Claude Desktop</h2>
+        <div class="hint">Claude Desktop can use your CSU budget through CSU's AI gateway. Create a profile, then import it in Claude Desktop.</div>
+        <div id="desktop-error" class="inline-error" role="alert" hidden></div>
+        <button id="desktop-create" class="btn btn-big">Create Claude Desktop profile</button>
+        <button id="desktop-save-as" class="linkish">Save the profile somewhere else…</button>
+        <div id="desktop-result" hidden>
+          <div class="label">Saved to</div>
+          <div id="desktop-path" class="value path"></div>
+          <ol id="desktop-steps" class="steps"></ol>
+          <div class="row actions">
+            <button id="desktop-reveal" class="btn btn-small btn-ghost">Show file</button>
+            <button id="desktop-docs" class="btn btn-small btn-ghost">Open import instructions</button>
+          </div>
+        </div>
+        <div id="desktop-missing" class="note" hidden>
+          Claude Desktop isn't installed on this computer.
+          <button id="desktop-get" class="linkish">Get Claude Desktop</button>
+        </div>
+      </section>
+
+      <section class="card" id="panel-code">
+        <h2><span class="step">3</span> Claude Code <span class="optional">(optional)</span></h2>
+        <label class="row switch-row">
+          <div>
+            <div class="value">Use CSU AI in Claude Code</div>
+            <div class="hint" id="switch-hint">Off: Claude Code uses your personal login.</div>
+          </div>
+          <input type="checkbox" id="claude-switch" role="switch" />
+        </label>
+        <div id="restart-note" class="note" hidden>
+          Restart Claude Code (close and reopen it) for the change to take effect.
+        </div>
+        <ul id="conflicts" class="conflicts" hidden></ul>
+      </section>
+
+      <section class="card small">
+        <label class="row switch-row">
+          <span>Start at login</span>
+          <input type="checkbox" id="autostart" role="switch" />
+        </label>
+        <div class="row actions">
+          <button id="copy-status" class="btn btn-small btn-ghost">Copy status for support</button>
+          <button id="check-updates" class="btn btn-small btn-ghost">Check for updates</button>
+        </div>
+        <div class="row actions">
+          <button id="prepare-uninstall" class="btn btn-small btn-danger">Prepare to uninstall</button>
+          <button id="quit" class="btn btn-small btn-ghost">Quit CSU AI</button>
+        </div>
+      </section>
+
+      <footer id="footer" class="footer"></footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
