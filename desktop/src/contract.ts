@@ -9,6 +9,9 @@ export type ErrorCode =
   | "login_cancelled"
   | "login_failed"
   | "keychain_unavailable"
+  | "desktop_format_unknown"
+  | "desktop_running"
+  | "desktop_not_installed"
   | "internal"
   | (string & {});
 
@@ -37,6 +40,26 @@ export interface Gateway {
   balance_text: string | null;
 }
 
+export type DesktopMode = "pro" | "gateway" | "other" | "unknown";
+
+export interface ClaudeDesktop {
+  installed: boolean | null;
+  version: string | null;
+  running: boolean | null;
+  mode: DesktopMode;
+  our_profile_applied: boolean;
+  message: string | null;
+}
+
+export interface DesktopSwitched {
+  mode: "pro" | "gateway";
+  changed: boolean;
+  was_running: boolean;
+  restarted: boolean;
+  backup_dir: string | null;
+  notes: string[];
+}
+
 export interface Status {
   mode: Mode;
   settings_path: string;
@@ -47,6 +70,7 @@ export interface Status {
   haiku_pin: string | null;
   conflicts: string[];
   helper_path: string | null;
+  claude_desktop: ClaudeDesktop | null;
   version: string;
 }
 
@@ -67,6 +91,7 @@ export interface PrepareUninstall {
   mode: "personal";
   changed: boolean;
   notes: string[];
+  claude_desktop: { mode: DesktopMode | null; changed: boolean; skipped: ErrorCode | null };
 }
 
 export interface DesktopProfile {
@@ -92,6 +117,12 @@ export function errorText(err: CliError): string {
       return "This copy of CSU AI is missing CSU's gateway settings, so it can't create a profile or sign in yet. Contact CSU support for an updated version.";
     case "keychain_unavailable":
       return "Your computer's password store is not available, so sign-in cannot be saved.";
+    case "desktop_format_unknown":
+      return "Claude Desktop's settings are in a format CSU AI doesn't recognise, so nothing was changed. Use “Set up manually” below.";
+    case "desktop_running":
+      return "Claude Desktop is still open, so nothing was changed. Quit Claude Desktop (save your work first) and try again.";
+    case "desktop_not_installed":
+      return "Claude Desktop isn't installed. Install the latest Claude Desktop, open it once, then try again.";
     case "gateway_unreachable":
       return "Cannot reach the CSU AI gateway. Check your internet connection.";
     default:

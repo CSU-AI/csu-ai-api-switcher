@@ -21,6 +21,7 @@ STATUS_KEYS = {
     "username",
     "token_minutes_left",
     "gateway",
+    "claude_desktop",
     "haiku_pin",
     "conflicts",
     "helper_path",
@@ -59,6 +60,14 @@ def test_status_signed_out(configured, monkeypatch):
     assert data["token_minutes_left"] is None
     assert data["gateway"] is None
     assert data["helper_path"] is None
+    assert data["claude_desktop"] == {
+        "installed": True,
+        "version": None,
+        "running": False,
+        "mode": "pro",
+        "our_profile_applied": False,
+        "message": None,
+    }
     json.dumps(data)  # serializable
 
 
@@ -121,7 +130,12 @@ def test_on_refuses_transient_helper(configured, monkeypatch):
 
 def test_prepare_uninstall_when_already_off(configured):
     data = api.prepare_uninstall().to_dict()
-    assert data == {"mode": "personal", "changed": False, "notes": data["notes"]}
+    assert data == {
+        "mode": "personal",
+        "changed": False,
+        "notes": data["notes"],
+        "claude_desktop": {"mode": "pro", "changed": False, "skipped": None},
+    }
 
 
 def test_not_signed_in_code(configured, monkeypatch):

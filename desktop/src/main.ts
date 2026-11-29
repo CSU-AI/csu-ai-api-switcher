@@ -7,7 +7,9 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import {
   errorText,
+  type ClaudeDesktop,
   type DesktopProfile,
+  type DesktopSwitched,
   type Envelope,
   type LoginEvent,
   type PrepareUninstall,
@@ -56,6 +58,18 @@ const el = {
   desktopMissing: $("desktop-missing"),
   desktopGet: $<HTMLButtonElement>("desktop-get"),
   desktopError: $("desktop-error"),
+  step2: $("step-2"),
+  desktopPro: $<HTMLButtonElement>("desktop-pro"),
+  desktopGateway: $<HTMLButtonElement>("desktop-gateway"),
+  desktopHint: $("desktop-hint"),
+  desktopRestartHint: $("desktop-restart-hint"),
+  desktopBusy: $("desktop-busy"),
+  desktopDone: $("desktop-done"),
+  desktopSwitchError: $("desktop-switch-error"),
+  desktopSwitchErrorText: $("desktop-switch-error-text"),
+  desktopManualLink: $<HTMLButtonElement>("desktop-manual-link"),
+  desktopManual: $<HTMLDetailsElement>("desktop-manual"),
+  desktopVersion: $("desktop-version"),
   quit: $<HTMLButtonElement>("quit"),
 };
 
@@ -78,7 +92,7 @@ function renderProfile(p: DesktopProfile) {
   );
   el.desktopResult.hidden = false;
   el.desktopDocs.hidden = !p.docs_url;
-  el.desktopMissing.hidden = p.desktop_installed !== false;
+  if (p.desktop_installed === false) el.desktopMissing.hidden = false;
   el.desktopCreate.textContent = "Create profile again";
 }
 
@@ -91,7 +105,6 @@ async function createProfile(out: string | null) {
     if (!env.ok) {
       el.desktopError.textContent = errorText(env.error);
       el.desktopResult.hidden = true;
-      el.desktopMissing.hidden = true;
     }
     else renderProfile(env.data);
   } finally {
@@ -123,11 +136,15 @@ function render(s: Status) {
 
   const g = s.gateway;
   el.budget.textContent = !s.signed_in
-    ? "Sign in to see your budget"
+    ? "Sign in to see your balance"
     : g
       ? (g.balance_text ?? g.message)
       : "—";
-  el.budget.className = `value ${g && g.state !== "ok" ? "warn" : ""}`;
+  el.budget.className = `balance-value ${
+    !s.signed_in || !g ? "muted" : g.state !== "ok" || !g.balance_text ? "warn" : ""
+  }`;
+
+  renderDesktop(s.claude_desktop);
 
   el.sw.checked = s.mode === "csu";
   el.sw.indeterminate = s.mode === "mixed";
@@ -147,6 +164,98 @@ function render(s: Status) {
   );
   el.conflicts.hidden = s.conflicts.length === 0;
   el.footer.textContent = `csu-ai ${s.version}`;
+}
+
+let desktopBusy = false;
+
+const DESKTOP_HINTS: Record<ClaudeDesktop["mode"], string> = {
+  pro: "Claude Desktop uses your own Claude account (Claude Pro).",
+  gateway: "Claude Desktop uses CSU's AI gateway and bills your CSU balance.",
+  other:
+    "Claude Desktop uses another third-party profile (for example one you imported by hand). Choose CSU Gateway to use the one CSU AI manages, or Claude Pro.",
+  unknown: "CSU AI can't read Claude Desktop's settings.",
+};
+
+function renderDesktop(d: ClaudeDesktop | null) {
+  const mode = d?.mode ?? "unknown";
+  el.desktopPro.setAttribute("aria-checked", String(mode === "pro"));
+  el.desktopGateway.setAttribute("aria-checked", String(mode === "gateway"));
+  const missing = d?.installed === false;
+  el.desktopPro.disabled = desktopBusy || missing;
+  el.desktopGateway.disabled = desktopBusy || missing;
+  el.desktopMissing.hidden = !missing;
+  el.desktopHint.textContent = d?.message ? `${DESKTOP_HINTS[mode]} ${d.message}` : DESKTOP_HINTS[mode];
+  el.desktopRestartHint.textContent = d?.running
+    ? "Claude Desktop is open: switching quits and reopens it."
+    : "Switching takes effect the next time Claude Desktop opens (a running Claude Desktop is restarted).";
+  el.desktopVersion.textContent = d?.version
+    ? `Requires the latest Claude Desktop. Installed: ${d.version}.`
+    : "Requires the latest Claude Desktop.";
+  el.step2.classList.toggle("done", mode === "gateway");
+  el.step2.textContent = mode === "gateway" ? "✓" : "2";
+  if (mode === "unknown" && d?.message) showDesktopError(d.message);
+}
+
+function showDesktopError(msg: string | null) {
+  el.desktopSwitchError.hidden = !msg;
+  el.desktopSwitchErrorText.textContent = msg ?? "";
+}
+
+async function confirmRestart(): Promise<boolean> {
+  return ask(
+    "Claude Desktop will quit and reopen to switch. Save any work in progress in Claude Desktop first.",
+    { title: "Restart Claude Desktop?", kind: "warning", okLabel: "Restart Claude Desktop", cancelLabel: "Cancel" },
+  );
+}
+
+/** Switch Claude Desktop. Asks before restarting a running Claude Desktop. */
+async function switchDesktop(gateway: boolean) {
+  const d = last?.claude_desktop;
+  if (desktopBusy || d?.installed === false) return;
+  if (d && d.mode === (gateway ? "gateway" : "pro")) return;
+  let restart = false;
+  if (d?.running) {
+    if (!(await confirmRestart())) return;
+    restart = true;
+  }
+  desktopBusy = true;
+  showDesktopError(null);
+  el.desktopDone.hidden = true;
+  el.desktopBusy.hidden = false;
+  el.desktopBusy.textContent = restart ? "Restarting Claude Desktop…" : "Switching Claude Desktop…";
+  renderDesktop(d ?? null);
+  try {
+    let env = await invoke<Envelope<DesktopSwitched>>("desktop_switch", { gateway, restart });
+    // Opened since the last status check: ask, then retry with a restart.
+    if (!env.ok && env.error.code === "desktop_running" && !restart && (await confirmRestart())) {
+      restart = true;
+      env = await invoke<Envelope<DesktopSwitched>>("desktop_switch", { gateway, restart });
+    }
+    if (!env.ok) {
+      showDesktopError(errorText(env.error));
+    } else {
+      const r = env.data;
+      const target = r.mode === "gateway" ? "CSU Gateway" : "Claude Pro";
+      const tail = r.restarted
+        ? "Claude Desktop restarted."
+        : r.was_running
+          ? ""
+          : "Open Claude Desktop to use it.";
+      const firstGateway = r.mode === "gateway" && r.changed
+        ? " The first time, Claude Desktop sends you to the CSU sign-in page."
+        : "";
+      el.desktopDone.textContent = [`Claude Desktop now uses ${target}.`, tail, firstGateway, ...r.notes]
+        .filter(Boolean)
+        .join(" ");
+      el.desktopDone.hidden = false;
+    }
+  } catch (e) {
+    showDesktopError(String(e));
+  } finally {
+    desktopBusy = false;
+    el.desktopBusy.hidden = true;
+    await refresh();
+  }
 }
 
 async function refresh(): Promise<Status | null> {
@@ -235,6 +344,11 @@ function supportText(s: Status | null): string {
     `haiku_pin: ${s.haiku_pin ?? "-"}`,
     `settings_path: ${s.settings_path}`,
     `helper_path: ${s.helper_path ?? "-"}`,
+    `claude_desktop: ${
+      s.claude_desktop
+        ? `${s.claude_desktop.mode} (installed ${s.claude_desktop.installed}, version ${s.claude_desktop.version ?? "-"}, running ${s.claude_desktop.running})`
+        : "-"
+    }`,
     `platform: ${navigator.userAgent}`,
     ...s.conflicts.map((c) => `conflict: ${c}`),
   ].join("\n");
@@ -304,12 +418,14 @@ el.autostart.addEventListener("change", async () => {
   el.autostart.checked = await isEnabled().catch(() => false);
 });
 el.prepareUninstall.addEventListener("click", async () => {
+  const running = last?.claude_desktop?.running === true;
   const yes = await ask(
-    "This turns CSU AI off in Claude Code and restores your previous settings. You can then delete the app.",
+    "This turns CSU AI off in Claude Code, switches Claude Desktop back to Claude Pro and removes the CSU profile. You can then delete the app." +
+      (running ? " Claude Desktop will quit and reopen: save your work in it first." : ""),
     { title: "Prepare to uninstall", kind: "warning", okLabel: "Turn off", cancelLabel: "Cancel" },
   );
   if (!yes) return;
-  const env = await invoke<Envelope<PrepareUninstall>>("prepare_uninstall");
+  const env = await invoke<Envelope<PrepareUninstall>>("prepare_uninstall", { restart: running });
   if (!env.ok) showError(errorText(env.error));
   else {
     showError(null);
@@ -318,6 +434,12 @@ el.prepareUninstall.addEventListener("click", async () => {
   await refresh();
 });
 
+el.desktopPro.addEventListener("click", () => void switchDesktop(false));
+el.desktopGateway.addEventListener("click", () => void switchDesktop(true));
+el.desktopManualLink.addEventListener("click", () => {
+  el.desktopManual.open = true;
+  el.desktopManual.scrollIntoView({ behavior: "smooth", block: "start" });
+});
 el.desktopCreate.addEventListener("click", () => void createProfile(null));
 el.desktopSaveAs.addEventListener("click", async () => {
   const out = await save({
@@ -339,6 +461,9 @@ el.quit.addEventListener("click", () => void exit(0));
 
 // Tray actions arrive as events.
 void listen("tray://check-updates", () => void checkForUpdates(true));
+void listen("tray://desktop-toggle", () => {
+  void switchDesktop(last?.claude_desktop?.mode !== "gateway");
+});
 void listen("status://changed", () => void refresh());
 let lastFocusRefresh = 0;
 window.addEventListener("focus", () => {

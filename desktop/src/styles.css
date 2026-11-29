@@ -78,3 +78,15 @@ h2 { font-size: 14px; margin: 0; display: flex; align-items: center; gap: 8px; }
 .optional { font-weight: 400; color: var(--muted); font-size: 12px; }
 .headline { border-color: var(--accent); border-width: 2px; }
 .btn-big { padding: 10px 14px; font-weight: 600; }
+.balance { align-items: center; text-align: center; gap: 2px; padding: 14px 12px; border-color: var(--accent); }
+.balance-value { font-size: 30px; font-weight: 700; letter-spacing: -.01em; color: var(--accent); overflow-wrap: anywhere; user-select: text; }
+.balance-value.warn { color: var(--warn); font-size: 18px; font-weight: 600; }
+.balance-value.muted { color: var(--muted); font-size: 16px; font-weight: 500; }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 3px; background: var(--bg); }
+.seg { font: inherit; font-weight: 600; padding: 8px 6px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.seg[aria-checked="true"] { background: var(--accent); color: var(--accent-text); }
+.seg:disabled { opacity: .6; cursor: default; }
+.seg:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.manual summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.manual[open] { display: flex; flex-direction: column; gap: 8px; }
+.inline-error .linkish { color: var(--error-text); margin-left: 4px; }

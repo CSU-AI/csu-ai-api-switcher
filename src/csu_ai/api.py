@@ -62,6 +62,7 @@ class StatusResult:
     conflicts: list[str]
     helper_path: str | None
     version: str
+    claude_desktop: Any = None  # claude_desktop.DesktopStatus
     # For human output only; not part of the JSON contract.
     sign_in_error: str | None = None
     haiku_repinned: str | None = None
@@ -77,6 +78,7 @@ class StatusResult:
             "haiku_pin": self.haiku_pin,
             "conflicts": list(self.conflicts),
             "helper_path": self.helper_path,
+            "claude_desktop": self.claude_desktop.to_dict() if self.claude_desktop else None,
             "version": self.version,
         }
 
@@ -98,11 +100,13 @@ def _current_haiku_pin(path: Path, mode: str) -> str | None:
 def status(project_dir: Path | None = None, scan_cwd: bool = True) -> StatusResult:
     """Mode, sign-in, gateway answer and conflicts. May move the Haiku pin (as before)."""
     from csu_ai import auth, gateway
+    from csu_ai import claude_desktop as cd
     from csu_ai.config import claude_settings_path, load_config
 
     cfg = load_config()
     path = claude_settings_path()
     mode = cs.detect_mode(path)
+    desktop_status = cd.status()  # never raises
 
     info = None
     sign_in_error = None
@@ -145,6 +149,7 @@ def status(project_dir: Path | None = None, scan_cwd: bool = True) -> StatusResu
         conflicts=cs.find_conflicts(_user_settings(path), project_dir, scan_cwd=scan_cwd),
         helper_path=cs.helper_path(path),
         version=version(),
+        claude_desktop=desktop_status,
         sign_in_error=sign_in_error,
         haiku_repinned=repinned,
     )
@@ -233,15 +238,48 @@ class PrepareUninstallResult:
     mode: str
     changed: bool
     notes: list[str] = field(default_factory=list)
+    desktop_mode: str | None = None
+    desktop_changed: bool = False
+    desktop_skipped: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode, "changed": self.changed, "notes": list(self.notes)}
+        return {
+            "mode": self.mode,
+            "changed": self.changed,
+            "notes": list(self.notes),
+            "claude_desktop": {
+                "mode": self.desktop_mode,
+                "changed": self.desktop_changed,
+                "skipped": self.desktop_skipped,
+            },
+        }
 
 
-def prepare_uninstall() -> PrepareUninstallResult:
-    """Run `off` before the app goes away. Succeeds when already off."""
+def prepare_uninstall(restart: bool = False) -> PrepareUninstallResult:
+    """Run `off` for Claude Code and Claude Desktop before the app goes away.
+
+    Succeeds when already off. The Desktop part never fails the command: if it
+    cannot run (Desktop open, unknown file shape) it is skipped with a note.
+    """
+    from csu_ai import claude_desktop as cd
+    from csu_ai.errors import INTERNAL
+
     result = off()
-    return PrepareUninstallResult(mode=result.mode, changed=result.changed, notes=result.notes)
+    out = PrepareUninstallResult(mode=result.mode, changed=result.changed, notes=result.notes)
+    try:
+        desk = cd.turn_off(restart=restart, remove_profile=True)
+    except CsuAiError as exc:
+        out.desktop_skipped = exc.code
+        out.desktop_mode = cd.status().mode
+        out.notes.append(f"Claude Desktop was not switched back: {exc}")
+    except Exception as exc:
+        out.desktop_skipped = INTERNAL
+        out.notes.append(f"Claude Desktop was not switched back ({type(exc).__name__}).")
+    else:
+        out.desktop_mode = desk.mode
+        out.desktop_changed = desk.changed
+        out.notes.extend(desk.notes)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -342,7 +380,7 @@ def config() -> ConfigResult:
 
 
 # --------------------------------------------------------------------------
-# desktop (Claude Desktop profile export)
+# desktop (Claude Desktop: switch and manual profile export)
 # --------------------------------------------------------------------------
 
 
@@ -364,7 +402,7 @@ class DesktopResult:
         }
 
 
-def desktop(out: str | Path | None = None) -> DesktopResult:
+def desktop_export(out: str | Path | None = None) -> DesktopResult:
     """Write the Claude Desktop gateway profile and return the import steps."""
     from csu_ai import desktop as dk
     from csu_ai.config import load_config
@@ -379,3 +417,26 @@ def desktop(out: str | Path | None = None) -> DesktopResult:
         docs_url=dk.DOCS_URL,
         desktop_installed=dk.desktop_installed(),
     )
+
+
+def desktop_status():
+    from csu_ai import claude_desktop as cd
+
+    return cd.status()
+
+
+def desktop_on(restart: bool = False):
+    """Switch Claude Desktop to the gateway (writes and applies our profile)."""
+    from csu_ai import claude_desktop as cd
+    from csu_ai import desktop as dk
+    from csu_ai.config import load_config
+
+    profile = dk.build_profile(load_config())  # refuses placeholders before anything else
+    return cd.turn_on(profile, restart=restart)
+
+
+def desktop_off(restart: bool = False):
+    """Switch Claude Desktop back to Claude Pro."""
+    from csu_ai import claude_desktop as cd
+
+    return cd.turn_off(restart=restart)

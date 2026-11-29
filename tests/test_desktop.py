@@ -35,14 +35,84 @@ def test_profile_shape(cfg):
         "deploymentDisplayName": "CSU AI Gateway",
         "inferenceProvider": "gateway",
         "inferenceGatewayBaseUrl": "https://gateway.example.edu",
-        "inferenceCredentialKind": "interactive",
+        "inferenceCredentialKind": "external-idp",
         "inferenceGatewayOidc": {
             "clientId": CLIENT,
             "issuer": f"https://login.microsoftonline.com/{TENANT}/v2.0",
             "bearerTokenType": "access_token",
             "scopes": SCOPE,
         },
+        "banner": {
+            "enabled": True,
+            "text": "You're using Claude through the CSU AI Gateway",
+            "backgroundColor": "#1E4D2B",
+            "textColor": "#FFFFFF",
+        },
     }
+
+
+def test_banner_link_and_subtitle_are_optional(cfg):
+    cfg.desktop_banner_link = " https://ai.colostate.edu/help "
+    cfg.desktop_display_subtitle = "  Colorado State University "
+    profile = desktop.build_profile(cfg)
+    assert profile["banner"]["linkUrl"] == "https://ai.colostate.edu/help"
+    assert profile["deploymentDisplaySubtitle"] == "Colorado State University"
+    assert list(profile)[:2] == ["deploymentDisplayName", "deploymentDisplaySubtitle"]
+
+
+def test_banner_can_be_turned_off(cfg):
+    cfg.desktop_banner_enabled = False
+    assert "banner" not in desktop.build_profile(cfg)
+
+
+def test_banner_text_is_trimmed(cfg):
+    cfg.desktop_banner_text = "  Hello  "
+    assert desktop.build_profile(cfg)["banner"]["text"] == "Hello"
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("desktop_banner_text", ""),
+        ("desktop_banner_text", "   "),
+        ("desktop_banner_text", "two\nlines"),
+        ("desktop_banner_text", "x" * 201),
+        ("desktop_banner_color", "1E4D2B"),
+        ("desktop_banner_color", "#1E4D2"),
+        ("desktop_banner_color", "#GGGGGG"),
+        ("desktop_banner_color", "green"),
+        ("desktop_banner_link", "http://ai.colostate.edu"),
+        ("desktop_banner_link", "https://user:pw@ai.colostate.edu"),
+        ("desktop_banner_link", "https://user@ai.colostate.edu"),
+        ("desktop_banner_link", "javascript:alert(1)"),
+        ("desktop_banner_link", "https://"),
+        ("desktop_display_subtitle", "x" * 61),
+        ("desktop_display_subtitle", "a\rb"),
+    ],
+)
+def test_bad_banner_values_are_not_configured(cfg, key, value):
+    setattr(cfg, key, value)
+    with pytest.raises(CsuAiError) as info:
+        desktop.build_profile(cfg)
+    assert info.value.code == "not_configured"
+    assert key in str(info.value)
+
+
+def test_banner_limits_are_inclusive(cfg):
+    cfg.desktop_banner_text = "x" * 200
+    cfg.desktop_display_subtitle = "y" * 60
+    profile = desktop.build_profile(cfg)
+    assert len(profile["banner"]["text"]) == 200
+    assert len(profile["deploymentDisplaySubtitle"]) == 60
+
+
+def test_banner_settings_come_from_env(monkeypatch):
+    from csu_ai.config import load_config
+
+    monkeypatch.setenv("CSU_AI_DESKTOP_BANNER_ENABLED", "false")
+    monkeypatch.setenv("CSU_AI_DESKTOP_BANNER_COLOR", "#000000")
+    cfg = load_config()
+    assert cfg.desktop_banner_enabled is False and cfg.desktop_banner_color == "#000000"
 
 
 def test_gateway_url_loses_v1_and_slash(cfg):
@@ -142,7 +212,7 @@ def test_desktop_installed_on_windows_and_linux(tmp_path, monkeypatch):
 
 
 def test_api_desktop_result(configured, home):
-    result = api.desktop().to_dict()
+    result = api.desktop_export().to_dict()
     assert set(result) == {"path", "profile", "steps", "docs_url", "desktop_installed"}
     assert result["path"] == str(home / desktop.PROFILE_FILENAME)
     assert json.loads(Path(result["path"]).read_text()) == result["profile"]
@@ -151,25 +221,25 @@ def test_api_desktop_result(configured, home):
 
 def test_cli_desktop_human_and_json(configured, home, tmp_path, capsys):
     out = tmp_path / "x.json"
-    assert cli.main(["desktop", "--out", str(out)]) == 0
+    assert cli.main(["desktop", "export", "--out", str(out)]) == 0
     text = capsys.readouterr().out
     assert str(out) in text and "Import configuration" in text
-    assert cli.main(["--json", "desktop", "--out", str(out)]) == 0
+    assert cli.main(["--json", "desktop", "export", "--out", str(out)]) == 0
     body = json.loads(capsys.readouterr().out)
     assert body["ok"] is True and body["data"]["path"] == str(out)
 
 
 def test_cli_desktop_refuses_placeholders_and_writes_nothing(home, capsys):
-    assert cli.main(["--json", "desktop"]) == 1
+    assert cli.main(["--json", "desktop", "export"]) == 1
     body = json.loads(capsys.readouterr().out)
     assert body["error"]["code"] == "not_configured"
     assert not (home / desktop.PROFILE_FILENAME).exists()
     assert os.listdir(home) == []
 
 
-def test_credential_kind_can_be_external_idp(cfg):
-    cfg.desktop_credential_kind = "external-idp"
-    assert desktop.build_profile(cfg)["inferenceCredentialKind"] == "external-idp"
+def test_credential_kind_can_still_be_interactive(cfg):
+    cfg.desktop_credential_kind = "interactive"
+    assert desktop.build_profile(cfg)["inferenceCredentialKind"] == "interactive"
 
 
 def test_bad_credential_kind_is_refused(cfg):

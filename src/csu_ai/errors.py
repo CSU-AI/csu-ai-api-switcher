@@ -10,6 +10,9 @@ SETTINGS_CONFLICT = "settings_conflict"
 LOGIN_CANCELLED = "login_cancelled"
 LOGIN_FAILED = "login_failed"
 KEYCHAIN_UNAVAILABLE = "keychain_unavailable"
+DESKTOP_FORMAT_UNKNOWN = "desktop_format_unknown"
+DESKTOP_RUNNING = "desktop_running"
+DESKTOP_NOT_INSTALLED = "desktop_not_installed"
 INTERNAL = "internal"
 
 

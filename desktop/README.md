@@ -3,11 +3,19 @@
 Tauri 2 shell around the `csu-ai` CLI. Students install this; most never see
 the CLI. The app never imports Python: it runs the bundled `csu-ai` executable
 with `--json` and parses stdout per [`docs/cli-json-contract.md`](../docs/cli-json-contract.md).
-All edits to `~/.claude/settings.json` belong to the CLI.
+All edits to `~/.claude/settings.json` and to Claude Desktop's files belong to
+the CLI.
 
-First-run flow in the window: **1. Sign in** → **2. Set up Claude Desktop**
-(headline: creates the gateway profile and shows the import steps) →
-**3. Claude Code** (optional on/off switch).
+Window, top to bottom: the **CSU AI balance** (largest thing on screen) →
+**1. Sign in** → **2. Claude Desktop**: a two-way switch **Claude Pro | CSU
+Gateway** from `status.claude_desktop` (`desktop on/off`). If Claude Desktop
+is running the app asks first ("Claude Desktop will quit and reopen… save
+your work") and only then passes `--restart`; a `desktop_running` answer
+(it was opened since the last status) asks and retries the same way. Errors
+show in the card with a **Set up manually** link that opens **Advanced: set
+up manually** (the `desktop export` flow) → **3. Claude Code** (optional
+on/off switch). The tray menu has a Claude Desktop item; it opens the window
+and runs the same switch, so the confirmation still appears.
 
 ## Layout
 
@@ -16,18 +24,19 @@ First-run flow in the window: **1. Sign in** → **2. Set up Claude Desktop**
 | `index.html`, `src/main.ts`, `src/styles.css` | UI (plain TypeScript, ~380×520 window). |
 | `src/contract.ts` | TypeScript types for the JSON contract. |
 | `src-tauri/src/sidecar.rs` | Find the CLI, run it, parse envelopes, stream login NDJSON. |
-| `src-tauri/src/commands.rs` | Tauri commands: `status`, `turn_on`, `turn_off`, `login`, `cancel_login`, `logout`, `prepare_uninstall`, `desktop_profile`. Startup repoint. |
+| `src-tauri/src/commands.rs` | Tauri commands: `status`, `turn_on`, `turn_off`, `login`, `cancel_login`, `logout`, `prepare_uninstall(restart)`, `desktop_switch(gateway, restart)`, `desktop_profile` (`desktop export`). Startup repoint. |
 | `src-tauri/src/tray.rs` | Tray / menu-bar icon and menu. |
 | `src-tauri/resources/csu-ai-cli/` | PyInstaller `--onedir` output goes here (gitignored; CI fills it). |
 | `src-tauri/windows/hooks.nsh` | Windows uninstall hook: `csu-ai.exe --json prepare-uninstall` before files are removed. |
 | `src-tauri/entitlements.plist` | macOS hardened-runtime entitlements for the Python sidecar. |
-| `fixtures/` | Mock CLI output for UI work without the real CLI (`desktop-not-configured.json`: copy over `desktop.json` to see the error path). |
+| `fixtures/` | Mock CLI output for UI work without the real CLI. `desktop <sub>` reads `desktop-<sub>.json`; the mock remembers `desktop on/off` so status follows the switch. `status.json` has Claude Desktop running, so the restart prompt shows. Error paths: copy `desktop-on-format-unknown.json` over `desktop-on.json`, or `desktop-export-not-configured.json` over `desktop-export.json`. |
+| `THIRD_PARTY_NOTICES.md` | cc-switch MIT notice (Claude Desktop config-library layout). |
 | `icons-src/` | Placeholder icon generator (`make_icons.py`) and its 1024px source. |
 
 ## How the CLI is found
 
 1. `CSU_AI_MOCK_DIR=<dir>` (debug builds only): answers from `<dir>/<command>.json`
-   and `<dir>/login.ndjson`.
+   (`<dir>/desktop-<sub>.json` for `desktop <sub>`) and `<dir>/login.ndjson`.
 2. Bundled: `<resource dir>/csu-ai-cli/csu-ai(.exe)`. The app passes
    `CSU_AI_HELPER_PATH=<that path>` on every call so `on` writes a stable path
    into Claude Code's settings.
@@ -104,7 +113,12 @@ runners (or `--target`).
 - **Start at login** is off by default and only changes when the student flips
   the toggle (macOS LaunchAgent, Windows Run key, Linux autostart .desktop).
 - **Windows uninstall** runs `prepare-uninstall` first so Claude Code is not
-  left pointing at a deleted helper. Skipped in updater mode (`/UPDATE`).
+  left pointing at a deleted helper and Claude Desktop goes back to Claude Pro
+  without our profile. It never passes `--restart`: if Claude Desktop is open,
+  the Desktop part is skipped (exit code still 0). Skipped in updater mode
+  (`/UPDATE`).
+- **Claude Desktop** must be the latest release; the card shows the version
+  found (`status.claude_desktop.version`) but does not enforce it.
 - **macOS App Translocation**: an app opened straight from Downloads runs from
   a random temp path; the CLI refuses `on` with `transient_path` and the UI asks
   the student to move the app to Applications.
