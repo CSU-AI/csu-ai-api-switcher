@@ -21,7 +21,7 @@ First-run flow in the window: **1. Sign in** → **2. Set up Claude Desktop**
 | `src-tauri/resources/csu-ai-cli/` | PyInstaller `--onedir` output goes here (gitignored; CI fills it). |
 | `src-tauri/windows/hooks.nsh` | Windows uninstall hook: `csu-ai.exe --json prepare-uninstall` before files are removed. |
 | `src-tauri/entitlements.plist` | macOS hardened-runtime entitlements for the Python sidecar. |
-| `fixtures/` | Mock CLI output for UI work without the real CLI. |
+| `fixtures/` | Mock CLI output for UI work without the real CLI (`desktop-not-configured.json`: copy over `desktop.json` to see the error path). |
 | `icons-src/` | Placeholder icon generator (`make_icons.py`) and its 1024px source. |
 
 ## How the CLI is found

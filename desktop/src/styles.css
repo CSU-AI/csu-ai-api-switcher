@@ -67,6 +67,7 @@ input[type="checkbox"][role="switch"]::after { content: ""; position: absolute; 
 input[type="checkbox"][role="switch"]:checked { background: var(--accent); }
 input[type="checkbox"][role="switch"]:checked::after { left: 18px; }
 input[type="checkbox"][role="switch"]:indeterminate { background: var(--warn); }
+.inline-error { background: var(--error-bg); color: var(--error-text); padding: 8px; border-radius: 6px; font-size: 13px; user-select: text; }
 .footer { font-size: 11px; color: var(--muted); text-align: center; }
 [hidden] { display: none !important; }
 .steps { margin: 4px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; user-select: text; }

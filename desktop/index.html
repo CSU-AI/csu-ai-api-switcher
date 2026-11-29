@@ -51,6 +51,7 @@
       <section class="card headline" id="panel-desktop">
         <h2><span class="step">2</span> Set up Claude Desktop</h2>
         <div class="hint">Claude Desktop can use your CSU budget through CSU's AI gateway. Create a profile, then import it in Claude Desktop.</div>
+        <div id="desktop-error" class="inline-error" role="alert" hidden></div>
         <button id="desktop-create" class="btn btn-big">Create Claude Desktop profile</button>
         <button id="desktop-save-as" class="linkish">Save the profile somewhere else…</button>
         <div id="desktop-result" hidden>
@@ -94,6 +95,7 @@
         </div>
         <div class="row actions">
           <button id="prepare-uninstall" class="btn btn-small btn-danger">Prepare to uninstall</button>
+          <button id="quit" class="btn btn-small btn-ghost">Quit CSU AI</button>
         </div>
       </section>
 

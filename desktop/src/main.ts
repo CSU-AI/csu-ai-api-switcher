@@ -2,7 +2,7 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ask, save } from "@tauri-apps/plugin-dialog";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { exit, relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import {
@@ -55,7 +55,13 @@ const el = {
   desktopDocs: $<HTMLButtonElement>("desktop-docs"),
   desktopMissing: $("desktop-missing"),
   desktopGet: $<HTMLButtonElement>("desktop-get"),
+  desktopError: $("desktop-error"),
+  quit: $<HTMLButtonElement>("quit"),
 };
+
+function open(url: string) {
+  openUrl(url).catch((e) => showError(`Could not open ${url}: ${e}`));
+}
 
 const CLAUDE_DOWNLOAD_URL = "https://claude.ai/download";
 let lastProfile: DesktopProfile | null = null;
@@ -80,11 +86,14 @@ async function createProfile(out: string | null) {
   el.desktopCreate.disabled = true;
   try {
     const env = await invoke<Envelope<DesktopProfile>>("desktop_profile", { out });
-    if (!env.ok) showError(errorText(env.error));
-    else {
-      showError(null);
-      renderProfile(env.data);
+    // Errors show inside this card: the top banner may be scrolled out of view.
+    el.desktopError.hidden = env.ok;
+    if (!env.ok) {
+      el.desktopError.textContent = errorText(env.error);
+      el.desktopResult.hidden = true;
+      el.desktopMissing.hidden = true;
     }
+    else renderProfile(env.data);
   } finally {
     el.desktopCreate.disabled = false;
   }
@@ -260,7 +269,7 @@ el.deviceCopy.addEventListener("click", () => {
 el.deviceUri.addEventListener("click", (e) => {
   e.preventDefault();
   const href = el.deviceUri.dataset.href;
-  if (href) void openUrl(href);
+  if (href) open(href);
 });
 el.signOut.addEventListener("click", async () => {
   const env = await invoke<Envelope<SignedOut>>("logout");
@@ -322,9 +331,11 @@ el.desktopReveal.addEventListener("click", () => {
   if (lastProfile) void revealItemInDir(lastProfile.path).catch((e) => showError(String(e)));
 });
 el.desktopDocs.addEventListener("click", () => {
-  if (lastProfile?.docs_url) void openUrl(lastProfile.docs_url);
+  if (lastProfile?.docs_url) open(lastProfile.docs_url);
 });
-el.desktopGet.addEventListener("click", () => void openUrl(CLAUDE_DOWNLOAD_URL));
+el.desktopGet.addEventListener("click", () => open(CLAUDE_DOWNLOAD_URL));
+// Always reachable even where the tray icon is hidden (stock GNOME).
+el.quit.addEventListener("click", () => void exit(0));
 
 // Tray actions arrive as events.
 void listen("tray://check-updates", () => void checkForUpdates(true));

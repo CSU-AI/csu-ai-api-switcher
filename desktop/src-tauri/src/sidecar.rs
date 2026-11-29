@@ -28,12 +28,15 @@ const CLI_DIR: &str = "csu-ai-cli";
 pub enum Cli {
     /// Frozen executable. Its path is also the stable `CSU_AI_HELPER_PATH`.
     Bundled { exe: PathBuf },
-    /// `uv run --project <project> csu-ai`. No helper path is passed: the CLI
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// `uv run --project <project> csu-ai` (debug builds). No helper path is passed: the CLI
     /// keeps its own `helper_executable()` behaviour.
     Dev { uv: PathBuf, project: PathBuf },
     /// Debug-only fixtures: `<dir>/<command>.json`, `<dir>/login.ndjson`.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     Mock { dir: PathBuf },
+    /// No usable CLI; every call reports this reason.
+    Missing { reason: String },
 }
 
 impl Cli {
@@ -52,6 +55,7 @@ impl Cli {
                 format!("dev {} run --project {} csu-ai", uv.display(), project.display())
             }
             Cli::Mock { dir } => format!("mock fixtures in {}", dir.display()),
+            Cli::Missing { reason } => format!("no CLI: {reason}"),
         }
     }
 
@@ -67,7 +71,7 @@ impl Cli {
                 c.arg("run").arg("--quiet").arg("--project").arg(project).arg("csu-ai");
                 c
             }
-            Cli::Mock { .. } => unreachable!("mock does not spawn"),
+            Cli::Mock { .. } | Cli::Missing { .. } => unreachable!("does not spawn"),
         };
         cmd.arg("--json").args(args);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -105,19 +109,26 @@ pub fn resolve<R: Runtime>(app: &AppHandle<R>) -> Result<Cli, String> {
         }
     }
 
-    let uv = find_uv().ok_or_else(|| {
-        "csu-ai CLI not bundled and `uv` not found for the dev fallback".to_string()
-    })?;
-    Ok(Cli::Dev { uv, project: repo_root() })
+    #[cfg(debug_assertions)]
+    {
+        let uv = find_uv().ok_or_else(|| {
+            "csu-ai CLI not bundled and `uv` not found for the dev fallback".to_string()
+        })?;
+        Ok(Cli::Dev { uv, project: repo_root() })
+    }
+    #[cfg(not(debug_assertions))]
+    Err("csu-ai CLI is missing from this installation. Reinstall CSU AI.".to_string())
 }
 
 /// Repo root at compile time: `desktop/src-tauri/../..`.
+#[cfg(debug_assertions)]
 fn repo_root() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     p.canonicalize().unwrap_or(p)
 }
 
 /// GUI launches do not inherit the login shell PATH, so look in the usual spots.
+#[cfg(debug_assertions)]
 fn find_uv() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -216,6 +227,9 @@ pub fn parse_envelope(stdout: &[u8], stderr: &[u8], status: Option<i32>) -> Valu
 /// Run `csu-ai --json <args>` and return the envelope. Blocking: call from
 /// `spawn_blocking`.
 pub fn run_json(cli: &Cli, args: &[&str]) -> Value {
+    if let Cli::Missing { reason } = cli {
+        return internal(reason.clone());
+    }
     if let Cli::Mock { dir } = cli {
         let name = format!("{}.json", args.first().copied().unwrap_or("status"));
         return match std::fs::read(dir.join(&name)) {
@@ -236,6 +250,9 @@ pub fn run_login(state: &Sidecar, device_code: bool, mut emit: impl FnMut(Value)
         json!({"event": "done", "ok": false, "error": {"code": code, "message": msg}})
     };
 
+    if let Cli::Missing { reason } = &state.cli {
+        return emit(done_fail("internal", reason.clone()));
+    }
     if let Cli::Mock { dir } = &state.cli {
         let body = std::fs::read_to_string(dir.join("login.ndjson")).unwrap_or_default();
         for line in body.lines().filter(|l| !l.trim().is_empty()) {

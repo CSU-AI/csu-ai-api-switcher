@@ -21,11 +21,9 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .setup(|app| {
             let handle = app.handle().clone();
-            let cli = sidecar::resolve(&handle).unwrap_or_else(|e| {
-                eprintln!("[csu-ai] {e}");
-                // Keep the app usable; every call will report this error.
-                sidecar::Cli::Dev { uv: "uv".into(), project: ".".into() }
-            });
+            // Keep the window usable even without a CLI; every call reports why.
+            let cli = sidecar::resolve(&handle)
+                .unwrap_or_else(|reason| sidecar::Cli::Missing { reason });
             eprintln!("[csu-ai] using {}", cli.describe());
             app.manage(sidecar::Sidecar { cli, login: Mutex::new(None) });
 
